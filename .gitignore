@@ -1,0 +1,33 @@
+# Build artifacts
+bin/
+obj/
+publish/
+artifacts/
+out/
+
+# Visual Studio / Rider / VS Code user files
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Test & coverage output
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# Packages & logs
+*.nupkg
+*.snupkg
+*.log
+*.tmp.*
+
+# OS files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store

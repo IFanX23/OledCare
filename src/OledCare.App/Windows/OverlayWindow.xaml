@@ -1,0 +1,38 @@
+<Window x:Class="OledCare.App.Windows.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        Topmost="True"
+        IsHitTestVisible="False">
+    <Grid>
+        <Rectangle x:Name="DimBackdrop" Fill="#000000" Opacity="0" />
+        <Canvas x:Name="ScreensaverCanvas" Visibility="Collapsed">
+            <StackPanel x:Name="ClockPanel" Visibility="Collapsed" HorizontalAlignment="Left">
+                <TextBlock x:Name="ClockText"
+                           Foreground="#2E2E36"
+                           FontFamily="Segoe UI Light, Segoe UI"
+                           FontSize="64"
+                           Text="00:00" />
+                <TextBlock x:Name="DateText"
+                           Foreground="#22222A"
+                           FontFamily="Segoe UI"
+                           FontSize="16"
+                           Margin="4,-6,0,0"
+                           Text="" />
+            </StackPanel>
+
+            <StackPanel x:Name="DotsPanel"
+                        Orientation="Horizontal"
+                        Visibility="Collapsed">
+                <Ellipse x:Name="Dot1" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.18" />
+                <Ellipse x:Name="Dot2" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.12" />
+                <Ellipse x:Name="Dot3" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.18" />
+            </StackPanel>
+        </Canvas>
+    </Grid>
+</Window>
