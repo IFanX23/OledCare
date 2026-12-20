@@ -55,9 +55,9 @@ public static class EdidDecoder
             }
         }
 
-        // Samsung Display internal eDP panels in laptops are predominantly OLED;
-        // external displays only match if their name/path explicitly signals OLED.
-        return isInternal && IsKnownOledLaptopVendor(manufacturer);
+        // Only match when the panel name or device path explicitly signals OLED/AMOLED/ATNA.
+        // Internal SDC panels also include non-OLED LCD models, so vendor alone is insufficient.
+        return false;
     }
 
     private static bool IsAsciiUpper(char c) => c is >= 'A' and <= 'Z';

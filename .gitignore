@@ -4,6 +4,7 @@ obj/
 publish/
 artifacts/
 out/
+/OledCare.exe
 
 # Visual Studio / Rider / VS Code user files
 .vs/

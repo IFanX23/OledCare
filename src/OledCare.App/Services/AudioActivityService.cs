@@ -170,13 +170,7 @@ public sealed class AudioActivityService
 
         NativeMethods.EnumWindows((hwnd, _) =>
         {
-            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
-            {
-                return true;
-            }
-
-            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (!targets.Contains(pid))
+            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd) || NativeMethods.IsWindowCloaked(hwnd))
             {
                 return true;
             }
@@ -188,22 +182,53 @@ public sealed class AudioActivityService
                 return true;
             }
 
-            nint hMonitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
-            if (hMonitor != 0)
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (targets.Contains(pid))
             {
-                if (!map.TryGetValue(pid, out var set))
-                {
-                    set = [];
-                    map[pid] = set;
-                }
+                AddMonitorMapping(map, pid, hwnd);
+                return true;
+            }
 
-                set.Add(hMonitor);
+            // UWP Store apps render inside ApplicationFrameHost; match the child CoreWindow PID.
+            if (string.Equals(NativeMethods.GetWindowClassName(hwnd), "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                NativeMethods.EnumChildWindows(hwnd, (childHwnd, _) =>
+                {
+                    if (string.Equals(NativeMethods.GetWindowClassName(childHwnd), "Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                    {
+                        NativeMethods.GetWindowThreadProcessId(childHwnd, out uint childPid);
+                        if (childPid != 0 && childPid != pid && targets.Contains(childPid))
+                        {
+                            AddMonitorMapping(map, childPid, hwnd);
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }, 0);
             }
 
             return true;
         }, 0);
 
         return map;
+    }
+
+    private static void AddMonitorMapping(Dictionary<uint, HashSet<nint>> map, uint pid, nint hwnd)
+    {
+        nint hMonitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (hMonitor == 0)
+        {
+            return;
+        }
+
+        if (!map.TryGetValue(pid, out var set))
+        {
+            set = [];
+            map[pid] = set;
+        }
+
+        set.Add(hMonitor);
     }
 
     private static string TryGetProcessName(uint pid)

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -27,12 +28,17 @@ public partial class App : Application
     private const int EmergencyHotkeyId = 0x4F4C;
 
     private Mutex? _instanceMutex;
+    private bool _ownsMutex;
+    private int _uiThreadId;
     private EventWaitHandle? _activateEvent;
     private CancellationTokenSource? _activateCts;
     private HwndSource? _hotkeyHost;
+    private nint _powerSettingNotifyHandle;
+    private bool _initialConsoleDisplayOff;
     private bool _hotkeyRegistered;
-    private bool _cleanupExecuted;
-    private bool _isExplicitExit;
+    private int _nonUiCleanupExecuted;
+    private int _uiCleanupExecuted;
+    private volatile bool _isExplicitExit;
 
     private DisplayDiscoveryService? _displayService;
     private BrightnessService? _brightnessService;
@@ -45,7 +51,7 @@ public partial class App : Application
     private ProtectionOrchestrator? _orchestrator;
     private TrayIconService? _trayIconService;
     private MainWindow? _mainWindow;
-    private Window? _activeUtilityWindow;
+    private readonly HashSet<Window> _activeUtilityWindows = [];
 
     public bool IsHotkeyRegistered => _hotkeyRegistered;
     public bool IsExplicitExit => _isExplicitExit;
@@ -53,6 +59,7 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        _uiThreadId = Environment.CurrentManagedThreadId;
 
         bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         bool smokeTestMode = e.Args.Any(a => string.Equals(a, "--smoke-test", StringComparison.OrdinalIgnoreCase));
@@ -64,8 +71,11 @@ public partial class App : Application
         if (!smokeTestMode)
         {
             _instanceMutex = new Mutex(true, MutexName, out bool createdNew);
+            _ownsMutex = createdNew;
             if (!createdNew)
             {
+                _instanceMutex.Dispose();
+                _instanceMutex = null;
                 try
                 {
                     using var existingEvent = EventWaitHandle.OpenExisting(ActivateEventName);
@@ -114,6 +124,10 @@ public partial class App : Application
             };
             _orchestrator.StateUpdated += (_, _) => UpdateTrayTooltip();
             _orchestrator.Start(_hotkeyHost?.Handle ?? 0);
+            if (_initialConsoleDisplayOff)
+            {
+                _orchestrator.SetConsoleDisplayOff(true);
+            }
 
             _mainWindow = new MainWindow(
                 this,
@@ -183,13 +197,15 @@ public partial class App : Application
 
     public void RegisterUtilityWindow(Window utilityWindow)
     {
-        _activeUtilityWindow = utilityWindow;
-        _orchestrator?.SetMaintenanceActive(true);
+        if (_activeUtilityWindows.Add(utilityWindow) && _activeUtilityWindows.Count == 1)
+        {
+            _orchestrator?.SetMaintenanceActive(true);
+        }
+
         utilityWindow.Closed += (_, _) =>
         {
-            if (ReferenceEquals(_activeUtilityWindow, utilityWindow))
+            if (_activeUtilityWindows.Remove(utilityWindow) && _activeUtilityWindows.Count == 0)
             {
-                _activeUtilityWindow = null;
                 _orchestrator?.SetMaintenanceActive(false);
             }
         };
@@ -220,6 +236,12 @@ public partial class App : Application
             EmergencyHotkeyId,
             NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT,
             NativeMethods.VK_O);
+
+        Guid displayStateGuid = NativeMethods.GUID_CONSOLE_DISPLAY_STATE;
+        _powerSettingNotifyHandle = NativeMethods.RegisterPowerSettingNotification(
+            _hotkeyHost.Handle,
+            ref displayStateGuid,
+            NativeMethods.DEVICE_NOTIFY_WINDOW_HANDLE);
     }
 
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -229,23 +251,49 @@ public partial class App : Application
             handled = true;
             TriggerEmergencyReset();
         }
+        else if (msg == NativeMethods.WM_POWERBROADCAST &&
+                 wParam == NativeMethods.PBT_POWERSETTINGCHANGE &&
+                 lParam != 0)
+        {
+            try
+            {
+                var setting = Marshal.PtrToStructure<NativeMethods.POWERBROADCAST_SETTING>(lParam);
+                if (setting.PowerSetting == NativeMethods.GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
+                {
+                    bool isOff = setting.Data == 0;
+                    if (_orchestrator is not null)
+                    {
+                        _orchestrator.SetConsoleDisplayOff(isOff);
+                    }
+                    else
+                    {
+                        _initialConsoleDisplayOff = isOff;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore malformed power setting payloads.
+            }
+        }
 
         return 0;
     }
 
     public void TriggerEmergencyReset()
     {
-        if (_activeUtilityWindow is not null)
+        var utilityWindows = _activeUtilityWindows.ToList();
+        _activeUtilityWindows.Clear();
+        foreach (var win in utilityWindows)
         {
             try
             {
-                _activeUtilityWindow.Close();
+                win.Close();
             }
             catch
             {
                 // Ignore if already closing.
             }
-            _activeUtilityWindow = null;
         }
 
         _orchestrator?.EmergencyReset();
@@ -313,38 +361,72 @@ public partial class App : Application
 
     private void PerformSafeShutdownCleanup()
     {
-        if (_cleanupExecuted)
+        _isExplicitExit = true;
+
+        // Thread-safe hardware/service restoration always runs once even if triggered from a background crash thread.
+        if (Interlocked.Exchange(ref _nonUiCleanupExecuted, 1) == 0)
+        {
+            try
+            {
+                _activateCts?.Cancel();
+                _activateCts?.Dispose();
+                _activateEvent?.Dispose();
+            }
+            catch { }
+
+            try { _brightnessService?.RestoreAll(); } catch { }
+            try { _pixelShiftService?.RestoreAll(); } catch { }
+            try { _displayService?.Dispose(); } catch { }
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            PerformUiThreadCleanup();
+        }
+        else
+        {
+            try
+            {
+                Dispatcher.Invoke(
+                    PerformUiThreadCleanup,
+                    DispatcherPriority.Send,
+                    CancellationToken.None,
+                    TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+                // Dispatcher may already be shutting down or deadlocked; hardware teardown already ran above.
+            }
+        }
+    }
+
+    private void PerformUiThreadCleanup()
+    {
+        if (Interlocked.Exchange(ref _uiCleanupExecuted, 1) != 0)
         {
             return;
         }
 
-        _cleanupExecuted = true;
-        _isExplicitExit = true;
-
-        try
+        var utilityWindows = _activeUtilityWindows.ToList();
+        _activeUtilityWindows.Clear();
+        foreach (var win in utilityWindows)
         {
-            _activateCts?.Cancel();
-            _activateCts?.Dispose();
-            _activateEvent?.Dispose();
+            try { win.Close(); } catch { }
         }
-        catch { }
-
-        try
-        {
-            if (_activeUtilityWindow is not null)
-            {
-                _activeUtilityWindow.Close();
-                _activeUtilityWindow = null;
-            }
-        }
-        catch { }
 
         try { _orchestrator?.Dispose(); } catch { }
         try { _overlayManager?.Dispose(); } catch { }
-        try { _brightnessService?.RestoreAll(); } catch { }
-        try { _pixelShiftService?.RestoreAll(); } catch { }
-        try { _displayService?.Dispose(); } catch { }
         try { _trayIconService?.Dispose(); } catch { }
+
+        try
+        {
+            if (_powerSettingNotifyHandle != 0)
+            {
+                NativeMethods.UnregisterPowerSettingNotification(_powerSettingNotifyHandle);
+                _powerSettingNotifyHandle = 0;
+            }
+        }
+        catch { }
 
         try
         {
@@ -371,9 +453,13 @@ public partial class App : Application
 
         try
         {
-            _instanceMutex?.ReleaseMutex();
-            _instanceMutex?.Dispose();
-            _instanceMutex = null;
+            if (_instanceMutex is not null && _ownsMutex && Environment.CurrentManagedThreadId == _uiThreadId)
+            {
+                _instanceMutex.ReleaseMutex();
+                _ownsMutex = false;
+                _instanceMutex.Dispose();
+                _instanceMutex = null;
+            }
         }
         catch { }
     }

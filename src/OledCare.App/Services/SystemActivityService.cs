@@ -27,8 +27,19 @@ public sealed class SystemActivityService
         "Windows.UI.Core.CoreWindow",
         "NotifyIconOverflowWindow",
         "MultitaskingViewFrame",
-        "TaskListThumbnailWnd"
+        "TaskListThumbnailWnd",
+        "Xaml_WindowedPopupClass",
+        "Shell_InputSwitchTopLevelWindow"
     };
+
+    private static readonly int[] MouseButtonVks =
+    [
+        NativeMethods.VK_LBUTTON,
+        NativeMethods.VK_RBUTTON,
+        NativeMethods.VK_MBUTTON,
+        NativeMethods.VK_XBUTTON1,
+        NativeMethods.VK_XBUTTON2
+    ];
 
     private static readonly HashSet<string> ShellProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -122,9 +133,44 @@ public sealed class SystemActivityService
 
     public bool IsAnyMouseButtonDown()
     {
-        return (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
-               (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0 ||
-               (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MBUTTON) & 0x8000) != 0;
+        foreach (int vk in MouseButtonVks)
+        {
+            if ((NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public (bool MouseButtonActivity, bool KeyboardActivity) PollNonCursorInputActivity()
+    {
+        // Drain every VK's transition bit (0x0001) without early exit so fast clicks/keys are never missed or deferred.
+        bool mouseActivity = false;
+        foreach (int vk in MouseButtonVks)
+        {
+            if ((NativeMethods.GetAsyncKeyState(vk) & 0x8001) != 0)
+            {
+                mouseActivity = true;
+            }
+        }
+
+        bool keyActivity = false;
+        for (int vk = 0x08; vk <= 0xFE; vk++)
+        {
+            if ((NativeMethods.GetAsyncKeyState(vk) & 0x8001) != 0)
+            {
+                keyActivity = true;
+            }
+        }
+
+        return (mouseActivity, keyActivity);
+    }
+
+    public void ResetKeyInputLatches()
+    {
+        _ = PollNonCursorInputActivity();
     }
 
     public nint GetMonitorAtPoint(int x, int y) =>
@@ -174,6 +220,41 @@ public sealed class SystemActivityService
         return false;
     }
 
+    internal static bool IsFullscreenWindowCandidate(
+        RectInt windowBounds,
+        RectInt monitorBounds,
+        long style,
+        bool isZoomed,
+        string className)
+    {
+        if (isZoomed)
+        {
+            return false;
+        }
+
+        const int tolerance = 2;
+        bool coversFullMonitor =
+            windowBounds.Left <= monitorBounds.Left + tolerance &&
+            windowBounds.Top <= monitorBounds.Top + tolerance &&
+            windowBounds.Right >= monitorBounds.Right - tolerance &&
+            windowBounds.Bottom >= monitorBounds.Bottom - tolerance;
+
+        if (!coversFullMonitor)
+        {
+            return false;
+        }
+
+        bool hasCaption = (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
+        bool hasThickFrame = (style & NativeMethods.WS_THICKFRAME) != 0;
+        bool isAppFrame = string.Equals(className, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase);
+        return !hasCaption || (isAppFrame && !hasThickFrame);
+    }
+
+    internal static bool IsOccludingNormalWindow(RectInt windowBounds, long exStyle) =>
+        (exStyle & (NativeMethods.WS_EX_TOPMOST | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_NOACTIVATE)) == 0 &&
+        windowBounds.Width >= 180 &&
+        windowBounds.Height >= 120;
+
     public bool IsFullscreenOnMonitor(DisplayInfo display, out string appName)
     {
         appName = string.Empty;
@@ -208,7 +289,6 @@ public sealed class SystemActivityService
         }
 
         RectInt targetBounds = display.Bounds;
-        const int tolerance = 2;
 
         NativeMethods.EnumWindows((hwnd, _) =>
         {
@@ -218,19 +298,13 @@ public sealed class SystemActivityService
             }
 
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == _ownProcessId || pid == 0)
+            if (pid == 0 || pid == _ownProcessId)
             {
                 return true;
             }
 
-            string cls = NativeMethods.GetWindowClassName(hwnd);
-            if (ShellClasses.Contains(cls))
-            {
-                return true;
-            }
-
-            string procName = TryGetProcessName(pid);
-            if (ShellProcessNames.Contains(procName))
+            long exStyle = NativeMethods.GetWindowLongPtrSafe(hwnd, NativeMethods.GWL_EXSTYLE);
+            if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0)
             {
                 return true;
             }
@@ -241,38 +315,42 @@ public sealed class SystemActivityService
                 return true;
             }
 
+            if (NativeMethods.IsWindowCloaked(hwnd))
+            {
+                return true;
+            }
+
             if (!NativeMethods.GetWindowRect(hwnd, out var rc))
             {
                 return true;
             }
 
             RectInt bounds = rc.ToRectInt();
-            bool coversFullMonitor =
-                bounds.Left <= targetBounds.Left + tolerance &&
-                bounds.Top <= targetBounds.Top + tolerance &&
-                bounds.Right >= targetBounds.Right - tolerance &&
-                bounds.Bottom >= targetBounds.Bottom - tolerance;
-
-            if (!coversFullMonitor)
+            string cls = NativeMethods.GetWindowClassName(hwnd);
+            if (ShellClasses.Contains(cls))
             {
                 return true;
             }
 
-            // Skip desktop/background cloaked tool windows.
-            long exStyle = NativeMethods.GetWindowLongPtrSafe(hwnd, NativeMethods.GWL_EXSTYLE);
-            if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0)
-            {
-                return true;
-            }
-
+            bool isZoomed = NativeMethods.IsZoomed(hwnd);
             long style = NativeMethods.GetWindowLongPtrSafe(hwnd, NativeMethods.GWL_STYLE);
-            bool hasCaption = (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
-            bool isBorderlessOrFullscreen = !hasCaption || string.Equals(cls, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase);
 
-            if (isBorderlessOrFullscreen)
+            if (IsFullscreenWindowCandidate(bounds, targetBounds, style, isZoomed, cls))
             {
+                string procName = TryGetProcessName(pid);
+                if (ShellProcessNames.Contains(procName))
+                {
+                    return true;
+                }
+
                 isFullscreen = true;
                 foundName = procName;
+                return false;
+            }
+
+            if (IsOccludingNormalWindow(bounds, exStyle))
+            {
+                // EnumWindows walks top-to-bottom Z-order; a normal app window occludes lower candidates.
                 return false;
             }
 
@@ -288,7 +366,7 @@ public sealed class SystemActivityService
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         NativeMethods.EnumWindows((hwnd, _) =>
         {
-            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
+            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd) || NativeMethods.IsWindowCloaked(hwnd))
             {
                 return true;
             }

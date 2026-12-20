@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using OledCare.App.Interop;
 using OledCare.App.Services;
 using OledCare.Core.Logic;
@@ -16,12 +17,56 @@ namespace OledCare.App.Windows;
 
 public partial class MainWindow : Window
 {
+    private sealed class DashboardDisplayCardView
+    {
+        public required Border OledPill { get; init; }
+        public required TextBlock OledPillText { get; init; }
+        public required TextBlock StageText { get; init; }
+        public required TextBlock CycleText { get; init; }
+    }
+
+    private sealed class UsageBarColumnView
+    {
+        public required Rectangle ActiveBar { get; init; }
+        public required Rectangle EffectiveBar { get; init; }
+        public required TextBlock DayLabel { get; init; }
+        public string LastActiveTooltip { get; set; } = string.Empty;
+        public string LastEffectiveTooltip { get; set; } = string.Empty;
+    }
+
+    private static readonly SolidColorBrush BrushBatteryAmber = FreezeBrush(251, 191, 36);
+    private static readonly SolidColorBrush BrushAcEmerald = FreezeBrush(16, 185, 129);
+    private static readonly SolidColorBrush BrushStageBlackout = FreezeBrush(16, 185, 129);
+    private static readonly SolidColorBrush BrushStagePaused = FreezeBrush(251, 191, 36);
+    private static readonly SolidColorBrush BrushStageNormal = FreezeBrush(228, 228, 231);
+    private static readonly SolidColorBrush BrushChartActive = FreezeBrush(16, 185, 129);
+    private static readonly SolidColorBrush BrushChartEffective = FreezeBrush(245, 158, 11);
+    private static readonly SolidColorBrush BrushPillOledBg = FreezeBrush(0x0D, 0x2A, 0x20);
+    private static readonly SolidColorBrush BrushPillOledFg = FreezeBrush(0x10, 0xB9, 0x81);
+    private static readonly SolidColorBrush BrushPillStdBg = FreezeBrush(0x1A, 0x1A, 0x22);
+    private static readonly SolidColorBrush BrushPillStdFg = FreezeBrush(0x8E, 0x8E, 0x98);
+    private static readonly SolidColorBrush BrushPillPrimaryBg = FreezeBrush(0x16, 0x1B, 0x26);
+    private static readonly SolidColorBrush BrushPillPrimaryFg = FreezeBrush(0x93, 0xC5, 0xFD);
+    private static readonly SolidColorBrush BrushPillInternalBg = FreezeBrush(0x12, 0x26, 0x1E);
+    private static readonly SolidColorBrush BrushPillInternalFg = FreezeBrush(0x6E, 0xE7, 0xB7);
+    private static readonly SolidColorBrush BrushPillLikelyBg = FreezeBrush(0x1F, 0x26, 0x12);
+    private static readonly SolidColorBrush BrushPillLikelyFg = FreezeBrush(0xBE, 0xF2, 0x64);
+    private static readonly FontFamily ConsolasFont = new("Consolas");
+
     private readonly App _app;
     private readonly ProtectionOrchestrator _orchestrator;
     private readonly StaticUiGuardService _staticUiGuard;
     private readonly StartupService _startupService;
     private readonly SystemActivityService _systemService;
+    private readonly DispatcherTimer _settingsSaveDebounceTimer;
 
+    private readonly List<string> _dashboardDisplayKeys = [];
+    private readonly Dictionary<string, DashboardDisplayCardView> _dashboardCards =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<UsageBarColumnView> _usageBarViews = [];
+
+    private int _lastRenderedLogCount = -1;
+    private ActivityLogEntry? _lastRenderedTopLog;
     private bool _isUiReady;
     private bool _isBindingUi;
     private DateTime _lastDashboardRefreshUtc = DateTime.MinValue;
@@ -41,6 +86,16 @@ public partial class MainWindow : Window
         _startupService = startupService;
         _systemService = systemService;
 
+        _settingsSaveDebounceTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(350)
+        };
+        _settingsSaveDebounceTimer.Tick += (_, _) =>
+        {
+            _settingsSaveDebounceTimer.Stop();
+            _orchestrator.SaveSettings();
+        };
+
         SourceInitialized += (_, _) =>
         {
             nint hwnd = new WindowInteropHelper(this).Handle;
@@ -59,8 +114,24 @@ public partial class MainWindow : Window
         _isUiReady = true;
     }
 
+    private void RequestDebouncedSettingsSave()
+    {
+        _settingsSaveDebounceTimer.Stop();
+        _settingsSaveDebounceTimer.Start();
+    }
+
+    private void FlushPendingSettingsSave()
+    {
+        if (_settingsSaveDebounceTimer.IsEnabled)
+        {
+            _settingsSaveDebounceTimer.Stop();
+            _orchestrator.SaveSettings();
+        }
+    }
+
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        FlushPendingSettingsSave();
         if (!_app.IsExplicitExit && _orchestrator.Settings.MinimizeToTrayOnClose)
         {
             e.Cancel = true;
@@ -171,6 +242,8 @@ public partial class MainWindow : Window
             BatHwDimToggle.IsChecked = s.BatteryProfile.HardwareBacklightDimEnabled;
             BatHwDimPercentSlider.Value = s.BatteryProfile.HardwareBacklightDimPercent;
             BatHwDimPercentText.Text = $"{s.BatteryProfile.HardwareBacklightDimPercent}%";
+            UpdateProfileDelayHint(s.AcProfile, AcDelayHintText);
+            UpdateProfileDelayHint(s.BatteryProfile, BatDelayHintText);
 
             FocusDimToggle.IsChecked = s.FocusDimEnabled;
             FocusDimOpacitySlider.Value = Math.Round(s.FocusDimOpacity * 100);
@@ -235,7 +308,7 @@ public partial class MainWindow : Window
 
         var pwr = _orchestrator.PowerStatus;
         PowerBadgeText.Text = pwr.IsOnBattery ? $"Battery {pwr.BatteryPercent}%" : "AC Power";
-        PowerBadgeText.Foreground = new SolidColorBrush(pwr.IsOnBattery ? Color.FromRgb(251, 191, 36) : Color.FromRgb(16, 185, 129));
+        PowerBadgeText.Foreground = pwr.IsOnBattery ? BrushBatteryAmber : BrushAcEmerald;
 
         int oledCount = _orchestrator.Displays.Count(_orchestrator.Settings.IsDisplayOled);
         if (!_orchestrator.Settings.ProtectionEnabled)
@@ -267,98 +340,146 @@ public partial class MainWindow : Window
             StatusDot.Fill = (Brush)FindResource(oledCount > 0 ? "OledAccentBrush" : "OledWarningBrush");
         }
 
-        DashboardDisplaysPanel.Children.Clear();
-        foreach (var d in _orchestrator.Displays)
+        var displays = _orchestrator.Displays;
+        var currentKeys = displays
+            .Select(d => $"{d.HardwareId}|{d.IsPrimary}|{d.DisplayTitle}|{d.ResolutionSummary}|{d.OutputTechnology}|{d.EdidManufacturer}|{d.Bounds}")
+            .ToList();
+
+        if (!currentKeys.SequenceEqual(_dashboardDisplayKeys, StringComparer.Ordinal))
         {
+            _dashboardDisplayKeys.Clear();
+            _dashboardDisplayKeys.AddRange(currentKeys);
+            _dashboardCards.Clear();
+            DashboardDisplaysPanel.Children.Clear();
+
+            foreach (var d in displays)
+            {
+                bool isOled = _orchestrator.Settings.IsDisplayOled(d);
+                var card = CreateCardBorder();
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel();
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = d.DisplayTitle,
+                    FontSize = 14.5,
+                    FontWeight = FontWeights.SemiBold
+                });
+
+                var oledPill = CreatePill(
+                    isOled ? "OLED" : "Standard",
+                    isOled ? BrushPillOledBg : BrushPillStdBg,
+                    isOled ? BrushPillOledFg : BrushPillStdFg);
+                titleRow.Children.Add(oledPill);
+
+                if (d.IsPrimary)
+                {
+                    titleRow.Children.Add(CreatePill("Primary", BrushPillPrimaryBg, BrushPillPrimaryFg));
+                }
+                left.Children.Add(titleRow);
+
+                left.Children.Add(new TextBlock
+                {
+                    Text = $"{d.ResolutionSummary} · {d.OutputTechnology} · EDID {d.EdidManufacturer} · {d.Bounds}",
+                    Style = (Style)FindResource("MutedTextStyle"),
+                    Margin = new Thickness(0, 4, 0, 0)
+                });
+
+                var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                var stageTextBlock = new TextBlock
+                {
+                    FontWeight = FontWeights.SemiBold,
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                var cycleTextBlock = new TextBlock
+                {
+                    Style = (Style)FindResource("MutedTextStyle"),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 2, 0, 0)
+                };
+                right.Children.Add(stageTextBlock);
+                right.Children.Add(cycleTextBlock);
+
+                Grid.SetColumn(right, 1);
+                grid.Children.Add(left);
+                grid.Children.Add(right);
+                card.Child = grid;
+                DashboardDisplaysPanel.Children.Add(card);
+
+                _dashboardCards[d.HardwareId] = new DashboardDisplayCardView
+                {
+                    OledPill = oledPill,
+                    OledPillText = (TextBlock)oledPill.Child,
+                    StageText = stageTextBlock,
+                    CycleText = cycleTextBlock
+                };
+            }
+        }
+
+        foreach (var d in displays)
+        {
+            if (!_dashboardCards.TryGetValue(d.HardwareId, out var view))
+            {
+                continue;
+            }
+
             bool isOled = _orchestrator.Settings.IsDisplayOled(d);
             var st = _orchestrator.GetRuntimeState(d.HardwareId);
             var usage = _orchestrator.UsageStats.GetOrCreate(d.HardwareId, d.DisplayTitle);
 
-            var card = CreateCardBorder();
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            view.OledPill.Background = isOled ? BrushPillOledBg : BrushPillStdBg;
+            view.OledPillText.Text = isOled ? "OLED" : "Standard";
+            view.OledPillText.Foreground = isOled ? BrushPillOledFg : BrushPillStdFg;
 
-            var left = new StackPanel();
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-            titleRow.Children.Add(new TextBlock
-            {
-                Text = d.DisplayTitle,
-                FontSize = 14.5,
-                FontWeight = FontWeights.SemiBold
-            });
-            titleRow.Children.Add(CreatePill(isOled ? "OLED" : "Standard", isOled ? "#0D2A20" : "#1A1A22", isOled ? "#10B981" : "#8E8E98"));
-            if (d.IsPrimary)
-            {
-                titleRow.Children.Add(CreatePill("Primary", "#161B26", "#93C5FD"));
-            }
-            left.Children.Add(titleRow);
-
-            left.Children.Add(new TextBlock
-            {
-                Text = $"{d.ResolutionSummary} · {d.OutputTechnology} · EDID {d.EdidManufacturer} · {d.Bounds}",
-                Style = (Style)FindResource("MutedTextStyle"),
-                Margin = new Thickness(0, 4, 0, 0)
-            });
-
-            var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            string stageText = !isOled
+            view.StageText.Text = !isOled
                 ? "Unprotected"
                 : st.PauseReason != PauseReason.None
                     ? $"Paused ({st.PauseDetail})"
                     : $"{st.Stage} · Idle {st.IdleSeconds:0}s";
-            right.Children.Add(new TextBlock
-            {
-                Text = stageText,
-                FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Foreground = new SolidColorBrush(st.Stage == IdleStage.Blackout
-                    ? Color.FromRgb(16, 185, 129)
-                    : st.PauseReason != PauseReason.None
-                        ? Color.FromRgb(251, 191, 36)
-                        : Color.FromRgb(228, 228, 231))
-            });
-            right.Children.Add(new TextBlock
-            {
-                Text = $"Cycle: {usage.CurrentCycleActiveMinutes / 60.0:0.00}h" + (st.RestReminderDue ? " (Rest Due)" : ""),
-                Style = (Style)FindResource("MutedTextStyle"),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
+            view.StageText.Foreground = st.Stage == IdleStage.Blackout
+                ? BrushStageBlackout
+                : st.PauseReason != PauseReason.None
+                    ? BrushStagePaused
+                    : BrushStageNormal;
 
-            Grid.SetColumn(right, 1);
-            grid.Children.Add(left);
-            grid.Children.Add(right);
-            card.Child = grid;
-            DashboardDisplaysPanel.Children.Add(card);
+            view.CycleText.Text = $"Cycle: {usage.CurrentCycleActiveMinutes / 60.0:0.00}h" + (st.RestReminderDue ? " (Rest Due)" : "");
         }
 
-        ActivityLogPanel.Children.Clear();
-        if (_orchestrator.RecentLog.Count == 0)
+        var topLog = _orchestrator.RecentLog.Count > 0 ? _orchestrator.RecentLog[0] : null;
+        if (_orchestrator.RecentLog.Count != _lastRenderedLogCount || !Equals(topLog, _lastRenderedTopLog))
         {
-            ActivityLogPanel.Children.Add(new TextBlock { Text = "No activity recorded yet.", Style = (Style)FindResource("MutedTextStyle") });
-        }
-        else
-        {
-            foreach (var entry in _orchestrator.RecentLog.Take(8))
+            _lastRenderedLogCount = _orchestrator.RecentLog.Count;
+            _lastRenderedTopLog = topLog;
+            ActivityLogPanel.Children.Clear();
+            if (_orchestrator.RecentLog.Count == 0)
             {
-                var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                row.Children.Add(new TextBlock
+                ActivityLogPanel.Children.Add(new TextBlock { Text = "No activity recorded yet.", Style = (Style)FindResource("MutedTextStyle") });
+            }
+            else
+            {
+                foreach (var entry in _orchestrator.RecentLog.Take(8))
                 {
-                    Text = entry.TimestampLocal.ToString("HH:mm:ss"),
-                    FontFamily = new FontFamily("Consolas"),
-                    FontSize = 11.5,
-                    Foreground = (Brush)FindResource("OledTextMutedBrush"),
-                    Width = 72
-                });
-                row.Children.Add(new TextBlock
-                {
-                    Text = entry.Message,
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-                ActivityLogPanel.Children.Add(row);
+                    var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = entry.TimestampLocal.ToString("HH:mm:ss"),
+                        FontFamily = ConsolasFont,
+                        FontSize = 11.5,
+                        Foreground = (Brush)FindResource("OledTextMutedBrush"),
+                        Width = 72
+                    });
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = entry.Message,
+                        FontSize = 12,
+                        Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    ActivityLogPanel.Children.Add(row);
+                }
             }
         }
     }
@@ -378,8 +499,8 @@ public partial class MainWindow : Window
             var info = new StackPanel();
             var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
             titleRow.Children.Add(new TextBlock { Text = d.DisplayTitle, FontSize = 15, FontWeight = FontWeights.SemiBold });
-            if (d.IsInternal) titleRow.Children.Add(CreatePill("Internal Panel", "#12261E", "#6EE7B7"));
-            if (d.LikelyOled) titleRow.Children.Add(CreatePill("Likely OLED", "#1F2612", "#BEF264"));
+            if (d.IsInternal) titleRow.Children.Add(CreatePill("Internal Panel", BrushPillInternalBg, BrushPillInternalFg));
+            if (d.LikelyOled) titleRow.Children.Add(CreatePill("Likely OLED", BrushPillLikelyBg, BrushPillLikelyFg));
             info.Children.Add(titleRow);
 
             info.Children.Add(new TextBlock
@@ -459,7 +580,7 @@ public partial class MainWindow : Window
                     int val = (int)Math.Round(args.NewValue);
                     label.Text = $"Nominal Brightness (for wear estimate): {val}%";
                     _orchestrator.Settings.GetOrCreatePreference(id).NominalBrightnessPercent = val;
-                    _orchestrator.SaveSettings();
+                    RequestDebouncedSettingsSave();
                 };
                 brightnessPanel.Children.Add(label);
                 brightnessPanel.Children.Add(slider);
@@ -603,64 +724,94 @@ public partial class MainWindow : Window
         var days = record.GetLastNDays(7, DateTime.Now);
         double maxMinutes = Math.Max(30.0, days.Max(d => Math.Max(d.ActiveMinutes, d.EffectiveWearMinutes)));
 
-        UsageChartGrid.Children.Clear();
-        UsageChartGrid.ColumnDefinitions.Clear();
+        if (_usageBarViews.Count != days.Count)
+        {
+            _usageBarViews.Clear();
+            UsageChartGrid.Children.Clear();
+            UsageChartGrid.ColumnDefinitions.Clear();
+
+            for (int i = 0; i < days.Count; i++)
+            {
+                UsageChartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var colStack = new Grid { Margin = new Thickness(6, 0, 6, 0) };
+                colStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                colStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                var barsPanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+
+                var activeBar = new Rectangle
+                {
+                    Width = 16,
+                    Fill = BrushChartActive,
+                    RadiusX = 3,
+                    RadiusY = 3,
+                    Margin = new Thickness(0, 0, 4, 0)
+                };
+
+                var effectiveBar = new Rectangle
+                {
+                    Width = 16,
+                    Fill = BrushChartEffective,
+                    RadiusX = 3,
+                    RadiusY = 3
+                };
+
+                barsPanel.Children.Add(activeBar);
+                barsPanel.Children.Add(effectiveBar);
+
+                var label = new TextBlock
+                {
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 6, 0, 0)
+                };
+
+                Grid.SetRow(barsPanel, 0);
+                Grid.SetRow(label, 1);
+                colStack.Children.Add(barsPanel);
+                colStack.Children.Add(label);
+                Grid.SetColumn(colStack, i);
+                UsageChartGrid.Children.Add(colStack);
+
+                _usageBarViews.Add(new UsageBarColumnView
+                {
+                    ActiveBar = activeBar,
+                    EffectiveBar = effectiveBar,
+                    DayLabel = label
+                });
+            }
+        }
+
         for (int i = 0; i < days.Count; i++)
         {
-            UsageChartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
             var entry = days[i];
-            var colStack = new Grid { Margin = new Thickness(6, 0, 6, 0) };
-            colStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            colStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var view = _usageBarViews[i];
 
-            var barsPanel = new StackPanel
+            view.ActiveBar.Height = Math.Max(entry.ActiveMinutes > 0.1 ? 4 : 1, (entry.ActiveMinutes / maxMinutes) * 140.0);
+            view.EffectiveBar.Height = Math.Max(entry.EffectiveWearMinutes > 0.1 ? 4 : 1, (entry.EffectiveWearMinutes / maxMinutes) * 140.0);
+
+            string activeTip = $"Active: {entry.ActiveMinutes:0.0} min";
+            if (!string.Equals(view.LastActiveTooltip, activeTip, StringComparison.Ordinal))
             {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Bottom
-            };
+                view.LastActiveTooltip = activeTip;
+                view.ActiveBar.ToolTip = activeTip;
+            }
 
-            double activeHeight = Math.Max(entry.ActiveMinutes > 0.1 ? 4 : 1, (entry.ActiveMinutes / maxMinutes) * 140.0);
-            double effectiveHeight = Math.Max(entry.EffectiveWearMinutes > 0.1 ? 4 : 1, (entry.EffectiveWearMinutes / maxMinutes) * 140.0);
-
-            barsPanel.Children.Add(new Rectangle
+            string effectiveTip = $"Effective wear: {entry.EffectiveWearMinutes:0.0} min";
+            if (!string.Equals(view.LastEffectiveTooltip, effectiveTip, StringComparison.Ordinal))
             {
-                Width = 16,
-                Height = activeHeight,
-                Fill = new SolidColorBrush(Color.FromRgb(16, 185, 129)),
-                RadiusX = 3,
-                RadiusY = 3,
-                Margin = new Thickness(0, 0, 4, 0),
-                ToolTip = $"Active: {entry.ActiveMinutes:0.0} min"
-            });
+                view.LastEffectiveTooltip = effectiveTip;
+                view.EffectiveBar.ToolTip = effectiveTip;
+            }
 
-            barsPanel.Children.Add(new Rectangle
-            {
-                Width = 16,
-                Height = effectiveHeight,
-                Fill = new SolidColorBrush(Color.FromRgb(245, 158, 11)),
-                RadiusX = 3,
-                RadiusY = 3,
-                ToolTip = $"Effective wear: {entry.EffectiveWearMinutes:0.0} min"
-            });
-
-            string labelText = DateTime.TryParse(entry.DateKey, out var dt) ? dt.ToString("ddd") : entry.DateKey;
-            var label = new TextBlock
-            {
-                Text = labelText,
-                FontSize = 11,
-                Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 6, 0, 0)
-            };
-
-            Grid.SetRow(barsPanel, 0);
-            Grid.SetRow(label, 1);
-            colStack.Children.Add(barsPanel);
-            colStack.Children.Add(label);
-            Grid.SetColumn(colStack, i);
-            UsageChartGrid.Children.Add(colStack);
+            view.DayLabel.Text = DateTime.TryParse(entry.DateKey, out var dt) ? dt.ToString("ddd") : entry.DateKey;
         }
     }
 
@@ -697,7 +848,7 @@ public partial class MainWindow : Window
         s.AcProfile.HardwareBacklightDimEnabled = AcHwDimToggle.IsChecked == true;
         s.BatteryProfile.HardwareBacklightDimEnabled = BatHwDimToggle.IsChecked == true;
         s.FocusDimEnabled = FocusDimToggle.IsChecked == true;
-        s.SaveSettingsSafe(_orchestrator);
+        _orchestrator.SaveSettings();
     }
 
     private void OnPixelShiftToggleChanged(object sender, RoutedEventArgs e)
@@ -760,7 +911,9 @@ public partial class MainWindow : Window
         s.PixelShiftIdleThresholdSeconds = (int)Math.Round(PixelShiftIdleSlider.Value);
         PixelShiftIdleText.Text = $"{s.PixelShiftIdleThresholdSeconds}s";
 
-        _orchestrator.SaveSettings();
+        UpdateProfileDelayHint(s.AcProfile, AcDelayHintText);
+        UpdateProfileDelayHint(s.BatteryProfile, BatDelayHintText);
+        RequestDebouncedSettingsSave();
     }
 
     private void OnRestorePixelShiftClick(object sender, RoutedEventArgs e)
@@ -788,8 +941,13 @@ public partial class MainWindow : Window
     private void OnBlackWallpaperChanged(object sender, RoutedEventArgs e)
     {
         if (!_isUiReady || _isBindingUi) return;
-        _staticUiGuard.SetBlackWallpaper(BlackWallpaperToggle.IsChecked == true);
+        var (ok, msg) = _staticUiGuard.SetBlackWallpaper(BlackWallpaperToggle.IsChecked == true);
+        _orchestrator.AddLog(msg);
         RefreshStaticUiPage();
+        if (!ok)
+        {
+            MessageBox.Show(msg, "OledCare Wallpaper", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
     }
 
     private void OnDarkModeChanged(object sender, RoutedEventArgs e)
@@ -881,7 +1039,7 @@ public partial class MainWindow : Window
         _orchestrator.Settings.RestAutoResetMinutes = (int)Math.Round(RestResetMinutesSlider.Value);
         RestHoursText.Text = $"{_orchestrator.Settings.RestReminderHours:0.0} h";
         RestResetMinutesText.Text = $"{_orchestrator.Settings.RestAutoResetMinutes} min";
-        _orchestrator.SaveSettings();
+        RequestDebouncedSettingsSave();
         RefreshUsagePage();
     }
 
@@ -988,21 +1146,69 @@ public partial class MainWindow : Window
             MessageBoxImage.Question);
         if (result == MessageBoxResult.Yes)
         {
+            _settingsSaveDebounceTimer.Stop();
             _orchestrator.ResetSettingsToDefault();
+            if (_startupService.IsEnabled())
+            {
+                var (ok, msg) = _startupService.SetEnabled(false);
+                _orchestrator.AddLog(msg);
+                if (!ok)
+                {
+                    _orchestrator.Settings.StartWithWindows = true;
+                    _orchestrator.SaveSettings();
+                }
+            }
             BindAllControls();
             RefreshDisplaysPage();
             RefreshDashboard();
         }
     }
 
-    private void OnExitAppClick(object sender, RoutedEventArgs e) => _app.ExitApplication();
+    private void OnExitAppClick(object sender, RoutedEventArgs e)
+    {
+        FlushPendingSettingsSave();
+        _app.ExitApplication();
+    }
 
     // Helpers
+    private void UpdateProfileDelayHint(PowerProfileSettings profile, TextBlock hintText)
+    {
+        if (profile.DimDelaySeconds == 0 && profile.BlackoutDelaySeconds == 0)
+        {
+            hintText.Text = "Idle dim & blackout are both 0s (disabled for this profile).";
+            hintText.Foreground = (Brush)FindResource("OledWarningBrush");
+            hintText.Visibility = Visibility.Visible;
+        }
+        else if (profile.DimDelaySeconds == 0)
+        {
+            hintText.Text = "Dim delay is 0s — display will jump directly to blackout.";
+            hintText.Foreground = (Brush)FindResource("OledTextSecondaryBrush");
+            hintText.Visibility = Visibility.Visible;
+        }
+        else if (profile.BlackoutDelaySeconds > 0 && profile.DimDelaySeconds >= profile.BlackoutDelaySeconds)
+        {
+            hintText.Text = "Dim delay >= Blackout delay — dimming is skipped; display jumps straight to blackout.";
+            hintText.Foreground = (Brush)FindResource("OledWarningBrush");
+            hintText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            hintText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
     private Border CreateCardBorder() => new() { Style = (Style)FindResource("CardBorderStyle") };
 
-    private static Border CreatePill(string text, string bgHex, string fgHex) => new()
+    private static Border CreatePill(string text, Brush bg, Brush fg) => new()
     {
-        Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(bgHex)),
+        Background = bg,
         CornerRadius = new CornerRadius(10),
         Padding = new Thickness(8, 2, 8, 2),
         Margin = new Thickness(8, 0, 0, 0),
@@ -1012,7 +1218,7 @@ public partial class MainWindow : Window
             Text = text,
             FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(fgHex))
+            Foreground = fg
         }
     };
 
@@ -1028,10 +1234,4 @@ public partial class MainWindow : Window
         }
         return false;
     }
-}
-
-internal static class SettingsSaveExtensions
-{
-    public static void SaveSettingsSafe(this AppSettings _, ProtectionOrchestrator orchestrator) =>
-        orchestrator.SaveSettings();
 }

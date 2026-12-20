@@ -8,22 +8,54 @@ namespace OledCare.App.Services;
 
 public sealed class BrightnessService
 {
+    internal delegate bool TryGetDdcBrightnessFunc(nint hMonitor, out uint min, out uint current, out uint max);
+
+    internal sealed record BrightnessBackend(
+        Func<int?> GetWmiBrightness,
+        Func<int, bool> SetWmiBrightness,
+        TryGetDdcBrightnessFunc GetDdcBrightness,
+        Func<nint, uint, bool> SetDdcBrightness);
+
     private sealed record SavedBrightness(
         bool IsInternalWmi,
         nint MonitorHandle,
         int OriginalPercent,
         uint DdcMin,
-        uint DdcMax);
+        uint DdcMax,
+        DisplayInfo? Display);
 
+    private sealed class DisplayBrightnessState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public long Generation;
+        public SavedBrightness? Saved;
+    }
+
+    private static readonly BrightnessBackend DefaultBackend = new(
+        TryGetWmiInternalBrightness,
+        TrySetWmiInternalBrightness,
+        TryGetDdcBrightness,
+        TrySetDdcBrightness);
+
+    private readonly BrightnessBackend _backend;
     private readonly object _lock = new();
-    private readonly Dictionary<string, SavedBrightness> _savedOriginals =
+    private readonly Dictionary<string, DisplayBrightnessState> _displayStates =
         new(StringComparer.OrdinalIgnoreCase);
+
+    public BrightnessService() : this(DefaultBackend)
+    {
+    }
+
+    internal BrightnessService(BrightnessBackend backend)
+    {
+        _backend = backend;
+    }
 
     public async Task ProbeAllDisplaysAsync(IReadOnlyList<DisplayInfo> displays)
     {
         await Task.Run(() =>
         {
-            int? wmiBrightness = TryGetWmiInternalBrightness();
+            int? wmiBrightness = _backend.GetWmiBrightness();
             foreach (var display in displays)
             {
                 if (display.IsInternal && wmiBrightness.HasValue)
@@ -33,7 +65,7 @@ public sealed class BrightnessService
                     continue;
                 }
 
-                if (TryGetDdcBrightness(display.MonitorHandle, out uint min, out uint current, out uint max) &&
+                if (_backend.GetDdcBrightness(display.MonitorHandle, out uint min, out uint current, out uint max) &&
                     max > min)
                 {
                     int pct = (int)Math.Round((current - min) * 100.0 / (max - min));
@@ -49,116 +81,345 @@ public sealed class BrightnessService
         }).ConfigureAwait(false);
     }
 
+    public async Task RefreshUndimmedBrightnessAsync(IReadOnlyList<DisplayInfo> displays)
+    {
+        var supported = displays.Where(d => d.HardwareBrightnessSupported).ToList();
+        if (supported.Count == 0)
+        {
+            return;
+        }
+
+        await Task.Run(() =>
+        {
+            bool wmiQueried = false;
+            int? cachedWmi = null;
+
+            foreach (var display in supported)
+            {
+                DisplayBrightnessState state;
+                lock (_lock)
+                {
+                    if (!_displayStates.TryGetValue(display.HardwareId, out state!))
+                    {
+                        state = new DisplayBrightnessState();
+                        _displayStates[display.HardwareId] = state;
+                    }
+
+                    if (state.Saved is not null)
+                    {
+                        continue;
+                    }
+                }
+
+                if (!state.Gate.Wait(0))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    lock (_lock)
+                    {
+                        if (state.Saved is not null)
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (display.IsInternal)
+                    {
+                        if (!wmiQueried)
+                        {
+                            cachedWmi = _backend.GetWmiBrightness();
+                            wmiQueried = true;
+                        }
+
+                        if (cachedWmi.HasValue)
+                        {
+                            display.CurrentHardwareBrightness = Math.Clamp(cachedWmi.Value, 0, 100);
+                        }
+                    }
+                    else if (_backend.GetDdcBrightness(display.MonitorHandle, out uint min, out uint current, out uint max) &&
+                             max > min)
+                    {
+                        int pct = (int)Math.Round((current - min) * 100.0 / (max - min));
+                        display.CurrentHardwareBrightness = Math.Clamp(pct, 0, 100);
+                    }
+                }
+                finally
+                {
+                    state.Gate.Release();
+                }
+            }
+        }).ConfigureAwait(false);
+    }
+
     public async Task DimDisplayAsync(DisplayInfo display, int targetPercent)
     {
         int clampedTarget = Math.Clamp(targetPercent, 0, 100);
-        await Task.Run(() =>
+        DisplayBrightnessState state;
+        long generation;
+        lock (_lock)
         {
-            if (display.IsInternal)
+            if (!_displayStates.TryGetValue(display.HardwareId, out state!))
             {
-                int? current = TryGetWmiInternalBrightness();
-                if (!current.HasValue)
-                {
-                    return;
-                }
-
-                lock (_lock)
-                {
-                    if (!_savedOriginals.ContainsKey(display.HardwareId))
-                    {
-                        _savedOriginals[display.HardwareId] = new SavedBrightness(
-                            IsInternalWmi: true,
-                            display.MonitorHandle,
-                            current.Value,
-                            0,
-                            100);
-                    }
-                }
-
-                int effectiveTarget = Math.Min(clampedTarget, current.Value);
-                if (TrySetWmiInternalBrightness(effectiveTarget))
-                {
-                    display.CurrentHardwareBrightness = effectiveTarget;
-                }
+                state = new DisplayBrightnessState();
+                _displayStates[display.HardwareId] = state;
             }
-            else
+
+            generation = ++state.Generation;
+        }
+
+        await Task.Run(async () =>
+        {
+            await state.Gate.WaitAsync().ConfigureAwait(false);
+            try
             {
-                if (!TryGetDdcBrightness(display.MonitorHandle, out uint min, out uint current, out uint max) ||
-                    max <= min)
-                {
-                    return;
-                }
-
-                int currentPct = Math.Clamp((int)Math.Round((current - min) * 100.0 / (max - min)), 0, 100);
-                lock (_lock)
-                {
-                    if (!_savedOriginals.ContainsKey(display.HardwareId))
-                    {
-                        _savedOriginals[display.HardwareId] = new SavedBrightness(
-                            IsInternalWmi: false,
-                            display.MonitorHandle,
-                            currentPct,
-                            min,
-                            max);
-                    }
-                }
-
-                int effectivePct = Math.Min(clampedTarget, currentPct);
-                uint rawValue = (uint)Math.Clamp(
-                    Math.Round(min + (max - min) * (effectivePct / 100.0)),
-                    min,
-                    max);
-                if (TrySetDdcBrightness(display.MonitorHandle, rawValue))
-                {
-                    display.CurrentHardwareBrightness = effectivePct;
-                }
+                ApplyDimCore(state, generation, display, clampedTarget);
+            }
+            finally
+            {
+                state.Gate.Release();
             }
         }).ConfigureAwait(false);
     }
 
     public async Task RestoreDisplayAsync(DisplayInfo display)
     {
-        SavedBrightness? saved;
+        DisplayBrightnessState? state;
+        long generation;
         lock (_lock)
         {
-            if (!_savedOriginals.Remove(display.HardwareId, out saved))
+            if (!_displayStates.TryGetValue(display.HardwareId, out state))
             {
                 return;
             }
+
+            generation = ++state.Generation;
         }
 
-        await Task.Run(() =>
+        await Task.Run(async () =>
         {
-            ApplyRestore(saved);
-            display.CurrentHardwareBrightness = saved.OriginalPercent;
+            await state.Gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                ApplyRestoreCore(state, generation, display);
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
         }).ConfigureAwait(false);
+    }
+
+    public async Task RestoreAllAsync()
+    {
+        var targets = CaptureAndAdvanceAllStates();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var tasks = targets.Select(target => Task.Run(async () =>
+        {
+            await target.State.Gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                ApplyRestoreCore(target.State, target.Generation, displayOverride: null);
+            }
+            finally
+            {
+                target.State.Gate.Release();
+            }
+        }));
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     public void RestoreAll()
     {
-        List<SavedBrightness> toRestore;
+        var targets = CaptureAndAdvanceAllStates();
+        foreach (var (state, generation) in targets)
+        {
+            state.Gate.Wait();
+            try
+            {
+                ApplyRestoreCore(state, generation, displayOverride: null);
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
+        }
+    }
+
+    private List<(DisplayBrightnessState State, long Generation)> CaptureAndAdvanceAllStates()
+    {
         lock (_lock)
         {
-            if (_savedOriginals.Count == 0)
+            if (_displayStates.Count == 0)
+            {
+                return [];
+            }
+
+            var targets = new List<(DisplayBrightnessState, long)>(_displayStates.Count);
+            foreach (var state in _displayStates.Values)
+            {
+                targets.Add((state, ++state.Generation));
+            }
+
+            return targets;
+        }
+    }
+
+    private bool IsStale(DisplayBrightnessState state, long expectedGeneration)
+    {
+        lock (_lock)
+        {
+            return state.Generation != expectedGeneration;
+        }
+    }
+
+    private void ApplyDimCore(DisplayBrightnessState state, long generation, DisplayInfo display, int clampedTarget)
+    {
+        SavedBrightness? existing;
+        lock (_lock)
+        {
+            if (state.Generation != generation)
             {
                 return;
             }
 
-            toRestore = [.. _savedOriginals.Values];
-            _savedOriginals.Clear();
+            existing = state.Saved;
         }
 
-        foreach (var saved in toRestore)
+        if (display.IsInternal)
         {
-            ApplyRestore(saved);
+            int originalPercent;
+            if (existing is { IsInternalWmi: true })
+            {
+                originalPercent = existing.OriginalPercent;
+            }
+            else
+            {
+                int? current = _backend.GetWmiBrightness();
+                if (!current.HasValue || IsStale(state, generation))
+                {
+                    return;
+                }
+
+                originalPercent = current.Value;
+            }
+
+            int effectiveTarget = Math.Min(clampedTarget, originalPercent);
+            if (IsStale(state, generation))
+            {
+                return;
+            }
+
+            if (_backend.SetWmiBrightness(effectiveTarget))
+            {
+                // Always record the original after a successful hardware dim so a queued restore can undo it.
+                lock (_lock)
+                {
+                    state.Saved = new SavedBrightness(
+                        IsInternalWmi: true,
+                        display.MonitorHandle,
+                        originalPercent,
+                        0,
+                        100,
+                        display);
+                }
+
+                display.CurrentHardwareBrightness = effectiveTarget;
+            }
+        }
+        else
+        {
+            int originalPercent;
+            uint min;
+            uint max;
+            if (existing is { IsInternalWmi: false } &&
+                existing.DdcMax > existing.DdcMin &&
+                existing.MonitorHandle == display.MonitorHandle)
+            {
+                originalPercent = existing.OriginalPercent;
+                min = existing.DdcMin;
+                max = existing.DdcMax;
+            }
+            else
+            {
+                if (!_backend.GetDdcBrightness(display.MonitorHandle, out min, out uint current, out max) ||
+                    max <= min ||
+                    IsStale(state, generation))
+                {
+                    return;
+                }
+
+                int currentPct = Math.Clamp((int)Math.Round((current - min) * 100.0 / (max - min)), 0, 100);
+                originalPercent = existing?.OriginalPercent ?? currentPct;
+            }
+
+            int effectivePct = Math.Min(clampedTarget, originalPercent);
+            uint rawValue = (uint)Math.Clamp(
+                Math.Round(min + (max - min) * (effectivePct / 100.0)),
+                min,
+                max);
+            if (IsStale(state, generation))
+            {
+                return;
+            }
+
+            if (_backend.SetDdcBrightness(display.MonitorHandle, rawValue))
+            {
+                lock (_lock)
+                {
+                    state.Saved = new SavedBrightness(
+                        IsInternalWmi: false,
+                        display.MonitorHandle,
+                        originalPercent,
+                        min,
+                        max,
+                        display);
+                }
+
+                display.CurrentHardwareBrightness = effectivePct;
+            }
         }
     }
 
-    private static void ApplyRestore(SavedBrightness saved)
+    private void ApplyRestoreCore(DisplayBrightnessState state, long generation, DisplayInfo? displayOverride)
+    {
+        SavedBrightness? saved;
+        lock (_lock)
+        {
+            if (state.Generation != generation)
+            {
+                return;
+            }
+
+            saved = state.Saved;
+            if (saved is null)
+            {
+                return;
+            }
+
+            state.Saved = null;
+        }
+
+        ApplyRestore(saved);
+        DisplayInfo? targetDisplay = displayOverride ?? saved.Display;
+        if (targetDisplay is not null)
+        {
+            targetDisplay.CurrentHardwareBrightness = saved.OriginalPercent;
+        }
+    }
+
+    private void ApplyRestore(SavedBrightness saved)
     {
         if (saved.IsInternalWmi)
         {
-            TrySetWmiInternalBrightness(saved.OriginalPercent);
+            _backend.SetWmiBrightness(saved.OriginalPercent);
         }
         else if (saved.DdcMax > saved.DdcMin)
         {
@@ -166,7 +427,7 @@ public sealed class BrightnessService
                 Math.Round(saved.DdcMin + (saved.DdcMax - saved.DdcMin) * (saved.OriginalPercent / 100.0)),
                 saved.DdcMin,
                 saved.DdcMax);
-            TrySetDdcBrightness(saved.MonitorHandle, raw);
+            _backend.SetDdcBrightness(saved.MonitorHandle, raw);
         }
     }
 

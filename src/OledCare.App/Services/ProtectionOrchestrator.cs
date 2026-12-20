@@ -9,6 +9,156 @@ namespace OledCare.App.Services;
 
 public sealed record ActivityLogEntry(DateTime TimestampLocal, string Message);
 
+internal sealed class HardwareDimController
+{
+    private readonly BrightnessService _brightnessService;
+    private readonly object _lock = new();
+    private readonly Dictionary<string, int> _targets = new(StringComparer.OrdinalIgnoreCase);
+
+    public HardwareDimController(BrightnessService brightnessService)
+    {
+        _brightnessService = brightnessService;
+    }
+
+    public Task? Update(
+        DisplayInfo display,
+        PowerProfileSettings activeProfile,
+        IdleStage targetStage,
+        bool suppressDim)
+    {
+        int? hwTarget = ProtectionOrchestrator.ResolveHardwareDimTarget(
+            activeProfile,
+            display.HardwareBrightnessSupported,
+            targetStage);
+
+        if (suppressDim || !hwTarget.HasValue)
+        {
+            return RestoreIfDimmed(display);
+        }
+
+        lock (_lock)
+        {
+            if (!_targets.TryGetValue(display.HardwareId, out int lastTarget) ||
+                lastTarget != hwTarget.Value)
+            {
+                _targets[display.HardwareId] = hwTarget.Value;
+                return _brightnessService.DimDisplayAsync(display, hwTarget.Value);
+            }
+        }
+
+        return null;
+    }
+
+    public Task? RestoreIfDimmed(DisplayInfo display)
+    {
+        lock (_lock)
+        {
+            if (_targets.Remove(display.HardwareId))
+            {
+                return _brightnessService.RestoreDisplayAsync(display);
+            }
+        }
+
+        return null;
+    }
+
+    public void RestoreAllAsync()
+    {
+        lock (_lock)
+        {
+            _targets.Clear();
+            _ = _brightnessService.RestoreAllAsync();
+        }
+    }
+
+    public void RestoreAll()
+    {
+        lock (_lock)
+        {
+            _targets.Clear();
+        }
+
+        _brightnessService.RestoreAll();
+    }
+}
+
+internal sealed class InputActivityTracker
+{
+    private bool _cursorInitialized;
+    private bool _tickInitialized;
+    private int _lastCursorX;
+    private int _lastCursorY;
+    private int _prevRawCursorX;
+    private int _prevRawCursorY;
+    private uint _lastInputTick;
+
+    public bool PeekInputTickAdvanced(uint currentInputTick) =>
+        _tickInitialized && currentInputTick != _lastInputTick;
+
+    public (bool AnyActivity, bool CursorOrClickActivity) Evaluate(
+        int cursorX,
+        int cursorY,
+        bool validCursor,
+        uint currentInputTick,
+        bool mouseButtonActivity,
+        bool keyboardActivity,
+        int deadzonePx)
+    {
+        bool firstTick = !_tickInitialized;
+        bool inputTickAdvanced = _tickInitialized && currentInputTick != _lastInputTick;
+        _tickInitialized = true;
+        _lastInputTick = currentInputTick;
+
+        bool rawCursorMoved = false;
+        bool realCursorMoved = false;
+        bool firstCursor = false;
+
+        if (validCursor)
+        {
+            if (!_cursorInitialized)
+            {
+                _cursorInitialized = true;
+                firstCursor = true;
+                _lastCursorX = cursorX;
+                _lastCursorY = cursorY;
+                _prevRawCursorX = cursorX;
+                _prevRawCursorY = cursorY;
+            }
+            else
+            {
+                rawCursorMoved = cursorX != _prevRawCursorX || cursorY != _prevRawCursorY;
+                _prevRawCursorX = cursorX;
+                _prevRawCursorY = cursorY;
+
+                int dx = cursorX - _lastCursorX;
+                int dy = cursorY - _lastCursorY;
+                int distSq = dx * dx + dy * dy;
+                int deadzone = Math.Max(0, deadzonePx);
+                if (distSq > deadzone * deadzone)
+                {
+                    realCursorMoved = true;
+                    _lastCursorX = cursorX;
+                    _lastCursorY = cursorY;
+                }
+            }
+        }
+
+        if (firstTick || (firstCursor && !mouseButtonActivity && !keyboardActivity))
+        {
+            return (false, false);
+        }
+
+        // Keyboard and fast-click signals stay independent from sub-deadzone cursor jitter.
+        bool nonCursorOrClickInput =
+            (inputTickAdvanced && (!rawCursorMoved || !validCursor)) ||
+            mouseButtonActivity ||
+            keyboardActivity;
+        bool anyActivity = realCursorMoved || nonCursorOrClickInput;
+        bool cursorOrClickActivity = realCursorMoved || mouseButtonActivity;
+        return (anyActivity, cursorOrClickActivity);
+    }
+}
+
 public sealed class ProtectionOrchestrator : IDisposable
 {
     private readonly DisplayDiscoveryService _displayService;
@@ -26,35 +176,35 @@ public sealed class ProtectionOrchestrator : IDisposable
     private readonly Dictionary<string, DisplayRuntimeState> _runtimeStates =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly Dictionary<string, bool> _hardwareDimmedMap =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly HardwareDimController _hardwareDimController;
+    private readonly InputActivityTracker _inputTracker = new();
 
     private readonly List<ActivityLogEntry> _recentLog = [];
     private readonly string _settingsPath;
     private readonly string _usageStatsPath;
 
     private IReadOnlyList<DisplayInfo> _displays = [];
-    private IReadOnlyList<ActiveAudioSession> _lastAudioSessions = [];
+    private volatile IReadOnlyList<ActiveAudioSession> _lastAudioSessions = [];
     private DateTime _lastAudioPollUtc = DateTime.MinValue;
+    private DateTime _lastBrightnessPollUtc = DateTime.MinValue;
+    private DateTime _lastDesktopCheckUtc = DateTime.MinValue;
     private DateTime _lastTickUtc = DateTime.UtcNow;
     private DateTime _lastUsageSaveUtc = DateTime.UtcNow;
     private DateTime _lastSuspendUtc = DateTime.MinValue;
     private DateTime _manualBlackoutGraceUntilUtc = DateTime.MinValue;
 
-    private uint _lastInputTick;
-    private int _lastCursorX;
-    private int _lastCursorY;
-    private int _prevRawCursorX;
-    private int _prevRawCursorY;
-    private bool _cursorInitialized;
-    private bool _sessionLocked;
+    private int _audioPollInFlight;
+    private int _brightnessPollInFlight;
+    private volatile bool _sessionLocked;
+    private volatile bool _desktopInaccessible;
+    private volatile bool _consoleDisplayOff;
     private bool _isUserDragging;
     private bool _maintenanceActive;
     private bool _manualBlackoutActive;
     private bool _pauseUntilRestart;
     private DateTime? _manualPauseUntilUtc;
     private nint _hostHwnd;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public AppSettings Settings { get; private set; }
     public UsageStatsData UsageStats { get; private set; }
@@ -86,11 +236,11 @@ public sealed class ProtectionOrchestrator : IDisposable
 
         _settingsPath = JsonFileStore.SettingsPath();
         _usageStatsPath = JsonFileStore.UsageStatsPath();
+        _hardwareDimController = new HardwareDimController(_brightnessService);
 
         Settings = JsonFileStore.Load(_settingsPath, AppSettings.CreateDefault);
         UsageStats = JsonFileStore.Load(_usageStatsPath, () => new UsageStatsData());
 
-        _lastInputTick = _systemService.GetLastInputTick();
         _displayService.DisplaysChanged += OnDisplaysChanged;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -133,10 +283,29 @@ public sealed class ProtectionOrchestrator : IDisposable
     public void Start(nint hostHwnd)
     {
         _hostHwnd = hostHwnd;
+        _systemService.ResetKeyInputLatches();
+        _desktopInaccessible = !_systemService.IsDesktopAccessible();
+        _lastDesktopCheckUtc = DateTime.UtcNow;
         RefreshDisplays();
         AddLog("OledCare protection started.");
         _timer.Start();
         OnTick(this, EventArgs.Empty);
+    }
+
+    public void SetConsoleDisplayOff(bool isOff)
+    {
+        _consoleDisplayOff = isOff;
+        if (!isOff)
+        {
+            DispatchToUi(() =>
+            {
+                DateTime now = DateTime.UtcNow;
+                foreach (var st in _runtimeStates.Values)
+                {
+                    st.LastActivityUtc = now;
+                }
+            });
+        }
     }
 
     public void RefreshDisplays()
@@ -181,13 +350,20 @@ public sealed class ProtectionOrchestrator : IDisposable
 
     public void SaveSettings()
     {
-        JsonFileStore.SaveAtomic(_settingsPath, Settings);
+        if (!JsonFileStore.TrySaveAtomic(_settingsPath, Settings, out string? error))
+        {
+            AddLog($"Failed to save settings: {error}");
+        }
+
         StateUpdated?.Invoke(this, EventArgs.Empty);
     }
 
     public void SaveUsageStats()
     {
-        JsonFileStore.SaveAtomic(_usageStatsPath, UsageStats);
+        if (!JsonFileStore.TrySaveAtomic(_usageStatsPath, UsageStats, out string? error))
+        {
+            AddLog($"Failed to save usage stats: {error}");
+        }
     }
 
     public void ResetSettingsToDefault()
@@ -204,7 +380,7 @@ public sealed class ProtectionOrchestrator : IDisposable
         if (active)
         {
             _overlayManager.ClearAllOverlays();
-            RestoreAllHardwareBrightness();
+            _hardwareDimController.RestoreAllAsync();
             AddLog("Protection paused for maintenance tool.");
         }
         else
@@ -237,7 +413,7 @@ public sealed class ProtectionOrchestrator : IDisposable
         }
 
         _overlayManager.ClearAllOverlays();
-        RestoreAllHardwareBrightness();
+        _hardwareDimController.RestoreAllAsync();
         StateUpdated?.Invoke(this, EventArgs.Empty);
     }
 
@@ -308,10 +484,11 @@ public sealed class ProtectionOrchestrator : IDisposable
     public void EmergencyReset()
     {
         _manualBlackoutActive = false;
+        _maintenanceActive = false;
         _pauseUntilRestart = false;
         _manualPauseUntilUtc = null;
         _overlayManager.ClearAllOverlays();
-        RestoreAllHardwareBrightness();
+        _hardwareDimController.RestoreAllAsync();
         int restoredWindows = _pixelShiftService.RestoreAll();
 
         DateTime now = DateTime.UtcNow;
@@ -375,21 +552,38 @@ public sealed class ProtectionOrchestrator : IDisposable
         PowerProfileSettings activeProfile = PowerStatus.IsOnBattery ? Settings.BatteryProfile : Settings.AcProfile;
         var fgInfo = _systemService.GetForegroundWindowInfo();
 
+        if ((nowUtc - _lastDesktopCheckUtc).TotalSeconds >= 1.0)
+        {
+            _lastDesktopCheckUtc = nowUtc;
+            _desktopInaccessible = !_systemService.IsDesktopAccessible();
+        }
+
+        bool effectiveSessionLocked = _sessionLocked || _desktopInaccessible;
+
         DetectUserActivity(nowUtc, fgInfo);
 
         if (Settings.PauseOnMediaOrCall && (nowUtc - _lastAudioPollUtc).TotalSeconds >= 2.0)
         {
             _lastAudioPollUtc = nowUtc;
-            _lastAudioSessions = _audioService.GetActiveAudioSessions();
+            ScheduleAudioPoll();
         }
         else if (!Settings.PauseOnMediaOrCall)
         {
             _lastAudioSessions = [];
         }
 
+        if (!effectiveSessionLocked &&
+            !_consoleDisplayOff &&
+            (nowUtc - _lastBrightnessPollUtc).TotalSeconds >= 30.0)
+        {
+            _lastBrightnessPollUtc = nowUtc;
+            ScheduleBrightnessRefresh();
+        }
+
+        var audioSessions = _lastAudioSessions;
         bool displayRequired = Settings.PauseOnMediaOrCall && _systemService.IsDisplayRequired();
-        var activeOledDisplays = new List<DisplayInfo>();
-        bool anyInputActiveForPixelShift = false;
+        var pixelShiftEligibleDisplays = new List<DisplayInfo>();
+        DateTime nowLocal = DateTime.Now;
 
         foreach (var display in _displays)
         {
@@ -405,13 +599,11 @@ public sealed class ProtectionOrchestrator : IDisposable
                 state.FocusDimActive = false;
                 _overlayManager.UpdateIdleOverlay(display, IdleStage.Active, 0, Settings.ScreensaverMode, Settings.ExcludeOverlaysFromCapture);
                 _overlayManager.UpdateFocusDimOverlay(display, false, fgInfo, 0, Settings.ExcludeOverlaysFromCapture);
-                RestoreHardwareBrightnessIfDimmed(display);
+                _hardwareDimController.RestoreIfDimmed(display);
                 continue;
             }
 
-            activeOledDisplays.Add(display);
-
-            var (pauseReason, pauseDetail) = EvaluatePauseReason(display, fgInfo, displayRequired);
+            var (pauseReason, pauseDetail) = EvaluatePauseReason(display, fgInfo, displayRequired, effectiveSessionLocked, audioSessions);
             state.PauseReason = pauseReason;
             state.PauseDetail = pauseDetail;
             state.IdleSeconds = Math.Max(0, (nowUtc - state.LastActivityUtc).TotalSeconds);
@@ -441,21 +633,7 @@ public sealed class ProtectionOrchestrator : IDisposable
                 Settings.ExcludeOverlaysFromCapture);
 
             // Hardware backlight dimming (only during Dimmed or Blackout)
-            if (activeProfile.HardwareBacklightDimEnabled &&
-                display.HardwareBrightnessSupported &&
-                targetStage is IdleStage.Dimmed or IdleStage.Blackout)
-            {
-                if (!_hardwareDimmedMap.GetValueOrDefault(display.HardwareId))
-                {
-                    _hardwareDimmedMap[display.HardwareId] = true;
-                    int hwTarget = targetStage == IdleStage.Blackout ? 0 : activeProfile.HardwareBacklightDimPercent;
-                    _ = _brightnessService.DimDisplayAsync(display, hwTarget);
-                }
-            }
-            else
-            {
-                RestoreHardwareBrightnessIfDimmed(display);
-            }
+            _hardwareDimController.Update(display, activeProfile, targetStage, suppressDim: effectiveSessionLocked);
 
             // Active-Window Focus Dimming (strictly non-topmost behind activeHwnd)
             bool showFocusDim =
@@ -464,7 +642,7 @@ public sealed class ProtectionOrchestrator : IDisposable
                 !IsPausedManually &&
                 !Settings.GameModeEnabled &&
                 !_maintenanceActive &&
-                !_sessionLocked &&
+                !effectiveSessionLocked &&
                 targetStage == IdleStage.Active &&
                 pauseReason == PauseReason.None &&
                 !_systemService.IsShellOrSelfWindow(fgInfo);
@@ -478,50 +656,33 @@ public sealed class ProtectionOrchestrator : IDisposable
                 Settings.ExcludeOverlaysFromCapture);
 
             // Usage & rest-cycle tracking
-            bool isResting = targetStage == IdleStage.Blackout || _sessionLocked;
+            bool isResting = targetStage == IdleStage.Blackout || effectiveSessionLocked || _consoleDisplayOff;
             var usageRecord = UsageStats.GetOrCreate(display.HardwareId, display.DisplayTitle);
-            if (isResting)
+            bool notifyDue = ApplyUsageAndRestStep(
+                usageRecord,
+                state,
+                isResting,
+                deltaSeconds,
+                Settings.GetNominalBrightness(display),
+                Settings,
+                nowUtc,
+                nowLocal,
+                out bool cycleAutoReset);
+
+            if (cycleAutoReset)
             {
-                state.ContinuousRestSeconds += deltaSeconds;
-                if (WearCalculator.ShouldAutoResetCycle(state.ContinuousRestSeconds, Settings.RestAutoResetMinutes))
-                {
-                    if (usageRecord.CurrentCycleActiveMinutes > 0)
-                    {
-                        usageRecord.ResetCycle(nowUtc);
-                        state.RestReminderDue = false;
-                        state.SnoozeUntilUtc = null;
-                        AddLog($"Auto-reset rest cycle on {display.DisplayTitle}.");
-                    }
-                }
+                AddLog($"Auto-reset rest cycle on {display.DisplayTitle}.");
             }
-            else
+            else if (notifyDue)
             {
-                state.ContinuousRestSeconds = 0;
-                int brightness = Settings.GetNominalBrightness(display);
-                usageRecord.AddActiveMinutes(deltaSeconds / 60.0, brightness, DateTime.Now);
-
-                bool due = Settings.RestReminderEnabled &&
-                           WearCalculator.IsRestReminderDue(
-                               usageRecord.CurrentCycleActiveMinutes,
-                               Settings.RestReminderHours,
-                               nowUtc,
-                               state.SnoozeUntilUtc);
-
-                state.RestReminderDue = due;
-                if (due && (!state.LastNotifiedCycleUtc.HasValue || (nowUtc - state.LastNotifiedCycleUtc.Value).TotalMinutes >= 30))
-                {
-                    state.LastNotifiedCycleUtc = nowUtc;
-                    NotificationRequested?.Invoke(
-                        "OLED Rest Cycle Recommended",
-                        $"{display.DisplayTitle} has been active for {usageRecord.CurrentCycleActiveMinutes / 60.0:0.0}h. Consider resting the display for {Settings.RestAutoResetMinutes} min.");
-                }
+                NotificationRequested?.Invoke(
+                    "OLED Rest Cycle Recommended",
+                    $"{display.DisplayTitle} has been active for {usageRecord.CurrentCycleActiveMinutes / 60.0:0.0}h. Consider resting the display for {Settings.RestAutoResetMinutes} min.");
             }
 
-            if (targetStage == IdleStage.Active &&
-                pauseReason == PauseReason.None &&
-                state.IdleSeconds >= Settings.PixelShiftIdleThresholdSeconds)
+            if (IsDisplayEligibleForPixelShift(targetStage, pauseReason, state.IdleSeconds, Settings.PixelShiftIdleThresholdSeconds))
             {
-                anyInputActiveForPixelShift = true;
+                pixelShiftEligibleDisplays.Add(display);
             }
         }
 
@@ -529,10 +690,10 @@ public sealed class ProtectionOrchestrator : IDisposable
             Settings.ProtectionEnabled &&
             !IsPausedManually &&
             !_maintenanceActive &&
-            !_sessionLocked &&
-            anyInputActiveForPixelShift)
+            !effectiveSessionLocked &&
+            pixelShiftEligibleDisplays.Count > 0)
         {
-            _pixelShiftService.Tick(activeOledDisplays, Settings, _isUserDragging, nowUtc);
+            _pixelShiftService.Tick(pixelShiftEligibleDisplays, Settings, _isUserDragging, nowUtc);
         }
 
         if ((nowUtc - _lastUsageSaveUtc).TotalSeconds >= 60)
@@ -544,52 +705,93 @@ public sealed class ProtectionOrchestrator : IDisposable
         StateUpdated?.Invoke(this, EventArgs.Empty);
     }
 
-    private void DetectUserActivity(DateTime nowUtc, ForegroundWindowInfo fgInfo)
+    private void ScheduleAudioPoll()
     {
-        bool realCursorMoved = false;
-        bool rawCursorMoved = false;
-        nint cursorMonitor = 0;
-
-        var (cx, cy, validCursor) = _systemService.GetCursorPosition();
-        if (validCursor)
+        if (Interlocked.CompareExchange(ref _audioPollInFlight, 1, 0) != 0)
         {
-            cursorMonitor = _systemService.GetMonitorAtPoint(cx, cy);
-            if (!_cursorInitialized)
-            {
-                _cursorInitialized = true;
-                _lastCursorX = cx;
-                _lastCursorY = cy;
-                _prevRawCursorX = cx;
-                _prevRawCursorY = cy;
-            }
-            else
-            {
-                rawCursorMoved = cx != _prevRawCursorX || cy != _prevRawCursorY;
-                _prevRawCursorX = cx;
-                _prevRawCursorY = cy;
+            return;
+        }
 
-                int distSq = (cx - _lastCursorX) * (cx - _lastCursorX) + (cy - _lastCursorY) * (cy - _lastCursorY);
-                int deadzone = Math.Max(0, Settings.MouseJitterDeadzonePx);
-                if (distSq > deadzone * deadzone)
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (_disposed || !Settings.PauseOnMediaOrCall)
                 {
-                    realCursorMoved = true;
-                    _lastCursorX = cx;
-                    _lastCursorY = cy;
+                    return;
+                }
+
+                var sessions = _audioService.GetActiveAudioSessions();
+                if (!_disposed && Settings.PauseOnMediaOrCall)
+                {
+                    _lastAudioSessions = sessions;
                 }
             }
-        }
+            catch
+            {
+                // Keep last known sessions if a transient audio driver glitch occurs.
+            }
+            finally
+            {
+                Volatile.Write(ref _audioPollInFlight, 0);
+            }
+        });
+    }
 
-        uint currentTick = _systemService.GetLastInputTick();
-        bool inputTickAdvanced = currentTick != _lastInputTick;
-        if (inputTickAdvanced)
+    private void ScheduleBrightnessRefresh()
+    {
+        var displays = _displays;
+        if (!displays.Any(d => d.HardwareBrightnessSupported))
         {
-            _lastInputTick = currentTick;
+            return;
         }
 
-        bool mouseButtonDown = _systemService.IsAnyMouseButtonDown();
-        // Treat sub-deadzone cursor drift without clicks as jitter rather than wake input.
-        bool nonJitterInput = inputTickAdvanced && (!rawCursorMoved || mouseButtonDown || !validCursor);
-        bool anyActivity = realCursorMoved || nonJitterInput;
+        if (Interlocked.CompareExchange(ref _brightnessPollInFlight, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!_disposed)
+                {
+                    await _brightnessService.RefreshUndimmedBrightnessAsync(displays).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Ignore transient WMI/DDC polling errors.
+            }
+            finally
+            {
+                Volatile.Write(ref _brightnessPollInFlight, 0);
+            }
+        });
+    }
+
+    private void DetectUserActivity(DateTime nowUtc, ForegroundWindowInfo fgInfo)
+    {
+        var (cx, cy, validCursor) = _systemService.GetCursorPosition();
+        nint cursorMonitor = validCursor ? _systemService.GetMonitorAtPoint(cx, cy) : 0;
+        uint currentTick = _systemService.GetLastInputTick();
+
+        bool mouseButtonActivity = false;
+        bool keyboardActivity = false;
+        if (_inputTracker.PeekInputTickAdvanced(currentTick))
+        {
+            (mouseButtonActivity, keyboardActivity) = _systemService.PollNonCursorInputActivity();
+        }
+
+        var (anyActivity, cursorOrClickActivity) = _inputTracker.Evaluate(
+            cx,
+            cy,
+            validCursor,
+            currentTick,
+            mouseButtonActivity,
+            keyboardActivity,
+            Settings.MouseJitterDeadzonePx);
 
         if (!anyActivity)
         {
@@ -611,7 +813,7 @@ public sealed class ProtectionOrchestrator : IDisposable
             return;
         }
 
-        nint targetMonitor = realCursorMoved || mouseButtonDown ? cursorMonitor : fgInfo.MonitorHandle;
+        nint targetMonitor = cursorOrClickActivity ? cursorMonitor : fgInfo.MonitorHandle;
         if (targetMonitor == 0)
         {
             targetMonitor = cursorMonitor;
@@ -624,32 +826,43 @@ public sealed class ProtectionOrchestrator : IDisposable
         }
     }
 
-    private (PauseReason Reason, string Detail) EvaluatePauseReason(
+    internal static (PauseReason Reason, string Detail) EvaluatePauseReasonCore(
+        bool maintenanceActive,
+        bool sessionLocked,
+        bool protectionEnabled,
+        bool isPausedManually,
+        bool pauseUntilRestart,
+        bool gameModeEnabled,
         DisplayInfo display,
         ForegroundWindowInfo fgInfo,
+        IReadOnlyCollection<string> processWhitelist,
+        bool pauseOnFullscreen,
+        Func<(bool IsFullscreen, string AppName)> fullscreenProbe,
+        bool pauseOnMediaOrCall,
+        IReadOnlyList<ActiveAudioSession> audioSessions,
         bool displayRequired)
     {
-        if (_maintenanceActive)
+        if (maintenanceActive)
         {
             return (PauseReason.MaintenanceActive, "Maintenance tool active");
         }
 
-        if (_sessionLocked)
+        if (sessionLocked)
         {
             return (PauseReason.SessionLocked, "Windows session locked");
         }
 
-        if (!Settings.ProtectionEnabled)
+        if (!protectionEnabled)
         {
             return (PauseReason.GlobalDisabled, "Protection turned off");
         }
 
-        if (IsPausedManually)
+        if (isPausedManually)
         {
-            return (PauseReason.ManualPause, _pauseUntilRestart ? "Paused until restart" : "Timed pause");
+            return (PauseReason.ManualPause, pauseUntilRestart ? "Paused until restart" : "Timed pause");
         }
 
-        if (Settings.GameModeEnabled)
+        if (gameModeEnabled)
         {
             return (PauseReason.GameMode, "Game Mode active");
         }
@@ -657,21 +870,25 @@ public sealed class ProtectionOrchestrator : IDisposable
         // Check whitelist against foreground app on this display.
         if (fgInfo.MonitorHandle == display.MonitorHandle &&
             !string.IsNullOrWhiteSpace(fgInfo.ProcessName) &&
-            ProcessWhitelistMatcher.IsWhitelisted(fgInfo.ProcessName, Settings.ProcessWhitelist))
+            ProcessWhitelistMatcher.IsWhitelisted(fgInfo.ProcessName, processWhitelist))
         {
             return (PauseReason.WhitelistedProcess, $"Whitelisted: {fgInfo.ProcessName}");
         }
 
         // Check fullscreen app/game on this display.
-        if (Settings.PauseOnFullscreen && _systemService.IsFullscreenOnMonitor(display, out string fsApp))
+        if (pauseOnFullscreen)
         {
-            return (PauseReason.FullscreenApp, string.IsNullOrWhiteSpace(fsApp) ? "Fullscreen app" : $"Fullscreen: {fsApp}");
+            var (isFs, fsApp) = fullscreenProbe();
+            if (isFs)
+            {
+                return (PauseReason.FullscreenApp, string.IsNullOrWhiteSpace(fsApp) ? "Fullscreen app" : $"Fullscreen: {fsApp}");
+            }
         }
 
         // Check active media/call audio mapped to this display, or global ES_DISPLAY_REQUIRED.
-        if (Settings.PauseOnMediaOrCall)
+        if (pauseOnMediaOrCall)
         {
-            foreach (var session in _lastAudioSessions)
+            foreach (var session in audioSessions)
             {
                 if (session.MonitorHandles.Contains(display.MonitorHandle))
                 {
@@ -688,18 +905,128 @@ public sealed class ProtectionOrchestrator : IDisposable
         return (PauseReason.None, string.Empty);
     }
 
-    private void RestoreHardwareBrightnessIfDimmed(DisplayInfo display)
+    internal static bool IsDisplayEligibleForPixelShift(
+        IdleStage stage,
+        PauseReason pauseReason,
+        double idleSeconds,
+        int thresholdSeconds) =>
+        stage == IdleStage.Active &&
+        pauseReason == PauseReason.None &&
+        idleSeconds >= thresholdSeconds;
+
+    internal static bool ShouldResetCycleAfterSleep(double sleepMinutes, int restAutoResetMinutes) =>
+        sleepMinutes >= restAutoResetMinutes;
+
+    internal static bool ApplyUsageAndRestStep(
+        DisplayUsageRecord usageRecord,
+        DisplayRuntimeState state,
+        bool isResting,
+        double deltaSeconds,
+        int nominalBrightness,
+        AppSettings settings,
+        DateTime nowUtc,
+        DateTime nowLocal,
+        out bool cycleAutoReset)
     {
-        if (_hardwareDimmedMap.Remove(display.HardwareId))
+        cycleAutoReset = false;
+        if (isResting)
         {
-            _ = _brightnessService.RestoreDisplayAsync(display);
+            state.ContinuousRestSeconds += deltaSeconds;
+            if (WearCalculator.ShouldAutoResetCycle(state.ContinuousRestSeconds, settings.RestAutoResetMinutes) &&
+                usageRecord.CurrentCycleActiveMinutes > 0)
+            {
+                usageRecord.ResetCycle(nowUtc);
+                state.RestReminderDue = false;
+                state.SnoozeUntilUtc = null;
+                cycleAutoReset = true;
+            }
+
+            return false;
         }
+
+        state.ContinuousRestSeconds = 0;
+        usageRecord.AddActiveMinutes(deltaSeconds / 60.0, nominalBrightness, nowLocal);
+
+        bool due = settings.RestReminderEnabled &&
+                   WearCalculator.IsRestReminderDue(
+                       usageRecord.CurrentCycleActiveMinutes,
+                       settings.RestReminderHours,
+                       nowUtc,
+                       state.SnoozeUntilUtc);
+
+        state.RestReminderDue = due;
+        if (due && (!state.LastNotifiedCycleUtc.HasValue || (nowUtc - state.LastNotifiedCycleUtc.Value).TotalMinutes >= 30))
+        {
+            state.LastNotifiedCycleUtc = nowUtc;
+            return true;
+        }
+
+        return false;
     }
 
-    private void RestoreAllHardwareBrightness()
+    private (PauseReason Reason, string Detail) EvaluatePauseReason(
+        DisplayInfo display,
+        ForegroundWindowInfo fgInfo,
+        bool displayRequired,
+        bool effectiveSessionLocked,
+        IReadOnlyList<ActiveAudioSession> audioSessions) =>
+        EvaluatePauseReasonCore(
+            _maintenanceActive,
+            effectiveSessionLocked,
+            Settings.ProtectionEnabled,
+            IsPausedManually,
+            _pauseUntilRestart,
+            Settings.GameModeEnabled,
+            display,
+            fgInfo,
+            Settings.ProcessWhitelist,
+            Settings.PauseOnFullscreen,
+            () =>
+            {
+                bool fs = _systemService.IsFullscreenOnMonitor(display, out string fsApp);
+                return (fs, fsApp);
+            },
+            Settings.PauseOnMediaOrCall,
+            audioSessions,
+            displayRequired);
+
+    internal static int? ResolveHardwareDimTarget(
+        PowerProfileSettings activeProfile,
+        bool hardwareBrightnessSupported,
+        IdleStage targetStage)
     {
-        _hardwareDimmedMap.Clear();
-        _brightnessService.RestoreAll();
+        if (!activeProfile.HardwareBacklightDimEnabled || !hardwareBrightnessSupported)
+        {
+            return null;
+        }
+
+        return targetStage switch
+        {
+            IdleStage.Dimmed => Math.Clamp(activeProfile.HardwareBacklightDimPercent, 0, 100),
+            IdleStage.Blackout => 0,
+            _ => null
+        };
+    }
+
+    private void DispatchToUi(Action action)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            if (!_disposed)
+            {
+                action();
+            }
+            return;
+        }
+
+        dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed)
+            {
+                action();
+            }
+        });
     }
 
     private void OnWinEvent(
@@ -749,18 +1076,23 @@ public sealed class ProtectionOrchestrator : IDisposable
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Suspend)
+        DispatchToUi(() => HandlePowerModeChanged(e.Mode));
+    }
+
+    private void HandlePowerModeChanged(PowerModes mode)
+    {
+        if (mode == PowerModes.Suspend)
         {
             _lastSuspendUtc = DateTime.UtcNow;
             SaveUsageStats();
         }
-        else if (e.Mode == PowerModes.Resume)
+        else if (mode == PowerModes.Resume)
         {
             DateTime now = DateTime.UtcNow;
             if (_lastSuspendUtc != DateTime.MinValue)
             {
                 double sleepMinutes = (now - _lastSuspendUtc).TotalMinutes;
-                if (sleepMinutes >= Settings.RestAutoResetMinutes)
+                if (ShouldResetCycleAfterSleep(sleepMinutes, Settings.RestAutoResetMinutes))
                 {
                     foreach (var rec in UsageStats.Displays.Values)
                     {
@@ -785,10 +1117,20 @@ public sealed class ProtectionOrchestrator : IDisposable
         if (e.Reason == SessionSwitchReason.SessionLock)
         {
             _sessionLocked = true;
-            _overlayManager.ClearAllOverlays();
-            RestoreAllHardwareBrightness();
         }
-        else if (e.Reason == SessionSwitchReason.SessionUnlock)
+
+        DispatchToUi(() => HandleSessionSwitch(e.Reason));
+    }
+
+    private void HandleSessionSwitch(SessionSwitchReason reason)
+    {
+        if (reason == SessionSwitchReason.SessionLock)
+        {
+            _sessionLocked = true;
+            _overlayManager.ClearAllOverlays();
+            _hardwareDimController.RestoreAllAsync();
+        }
+        else if (reason == SessionSwitchReason.SessionUnlock)
         {
             _sessionLocked = false;
             DateTime now = DateTime.UtcNow;
@@ -819,7 +1161,7 @@ public sealed class ProtectionOrchestrator : IDisposable
         if (_moveSizeEndHook != 0) NativeMethods.UnhookWinEvent(_moveSizeEndHook);
 
         _overlayManager.ClearAllOverlays();
-        RestoreAllHardwareBrightness();
+        _hardwareDimController.RestoreAll();
         _pixelShiftService.RestoreAll();
         SaveUsageStats();
     }

@@ -51,6 +51,35 @@ public static class JsonFileStore
         }
     }
 
+    public static bool TrySaveAtomic<T>(string path, T value, out string? errorMessage, int maxAttempts = 3)
+    {
+        int attempts = Math.Max(1, maxAttempts);
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            try
+            {
+                SaveAtomic(path, value);
+                errorMessage = null;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt < attempts)
+                {
+                    Thread.Sleep(25 * attempt);
+                }
+                else
+                {
+                    errorMessage = ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        errorMessage = "Save failed.";
+        return false;
+    }
+
     public static void SaveAtomic<T>(string path, T value)
     {
         string? directory = Path.GetDirectoryName(path);

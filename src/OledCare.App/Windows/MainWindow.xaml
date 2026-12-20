@@ -199,6 +199,7 @@
                                     <Slider x:Name="AcBlackoutDelaySlider" Width="210" Minimum="0" Maximum="1800" TickFrequency="30" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                     <TextBlock x:Name="AcBlackoutDelayText" Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                                 </StackPanel>
+                                <TextBlock x:Name="AcDelayHintText" FontSize="11" Foreground="{StaticResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
 
                                 <TextBlock Text="Dim Overlay Opacity" Style="{StaticResource MutedTextStyle}" Margin="0,0,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
@@ -228,6 +229,7 @@
                                     <Slider x:Name="BatBlackoutDelaySlider" Width="210" Minimum="0" Maximum="1200" TickFrequency="30" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                     <TextBlock x:Name="BatBlackoutDelayText" Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                                 </StackPanel>
+                                <TextBlock x:Name="BatDelayHintText" FontSize="11" Foreground="{StaticResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
 
                                 <TextBlock Text="Dim Overlay Opacity" Style="{StaticResource MutedTextStyle}" Margin="0,0,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">

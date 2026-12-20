@@ -18,7 +18,7 @@ Lightweight, zero-dependency, vendor-agnostic **.NET 9 WPF** preventive OLED pro
 - **Global Emergency Hotkey:** `Ctrl + Alt + Shift + O` — immediately clears all overlays, stops sweeps, restores hardware backlight brightness, and restores pixel-shifted windows.
 - **Screen-Capture Privacy:** Overlays use `WDA_EXCLUDEFROMCAPTURE` by default (toggleable in Settings).
 - **Tray-First:** Launches dashboard when opened manually; `--minimized` starts straight to the system tray (optional Windows startup toggle).
-- **No Admin Required & Zero OEM ACPI Hacks:** Runs as standard user (`asInvoker`) using documented Windows APIs only.
+- **No Admin Required & Zero OEM ACPI Hacks:** Runs as standard user (`asInvoker`) using documented Windows APIs (plus the standard Explorer `SHELLDLL_DefView` command `0x7402` for the optional Hide Desktop Icons toggle).
 
 ## Build, Test & Publish
 

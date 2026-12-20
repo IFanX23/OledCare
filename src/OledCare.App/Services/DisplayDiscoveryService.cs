@@ -8,7 +8,7 @@ namespace OledCare.App.Services;
 
 public sealed class DisplayDiscoveryService : IDisposable
 {
-    private readonly record struct CcdTargetMetadata(
+    internal readonly record struct CcdTargetMetadata(
         string FriendlyName,
         string MonitorDevicePath,
         ushort EdidManufacturerRaw,
@@ -16,6 +16,30 @@ public sealed class DisplayDiscoveryService : IDisposable
         uint OutputTechnology,
         uint ConnectorInstance,
         double RefreshRateHz);
+
+    internal static CcdTargetMetadata SelectPrimaryTarget(IReadOnlyList<CcdTargetMetadata> targets)
+    {
+        int bestIndex = 0;
+        int bestScore = int.MinValue;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            var t = targets[i];
+            bool isInternal = NativeMethods.IsInternalOutputTechnology(t.OutputTechnology);
+            string manufacturer = EdidDecoder.DecodeManufacturer(t.EdidManufacturerRaw);
+            bool isOled = EdidDecoder.IsLikelyOled(manufacturer, t.FriendlyName, t.MonitorDevicePath, isInternal);
+
+            int score = (isOled ? 4 : 0) +
+                        (isInternal ? 2 : 0) +
+                        (!string.IsNullOrWhiteSpace(t.FriendlyName) ? 1 : 0);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+
+        return targets[bestIndex];
+    }
 
     private bool _disposed;
 
@@ -119,7 +143,7 @@ public sealed class DisplayDiscoveryService : IDisposable
 
     private static Dictionary<string, CcdTargetMetadata> QueryCcdMetadataByDeviceName()
     {
-        var map = new Dictionary<string, CcdTargetMetadata>(StringComparer.OrdinalIgnoreCase);
+        var grouped = new Dictionary<string, List<CcdTargetMetadata>>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -132,7 +156,7 @@ public sealed class DisplayDiscoveryService : IDisposable
 
                 if (err != 0 || pathCount == 0)
                 {
-                    return map;
+                    return [];
                 }
 
                 var paths = new NativeMethods.DISPLAYCONFIG_PATH_INFO[pathCount];
@@ -153,7 +177,7 @@ public sealed class DisplayDiscoveryService : IDisposable
 
                 if (err != 0)
                 {
-                    return map;
+                    return [];
                 }
 
                 for (int i = 0; i < pathCount; i++)
@@ -193,14 +217,20 @@ public sealed class DisplayDiscoveryService : IDisposable
                         continue;
                     }
 
-                    map[sourceName.viewGdiDeviceName] = new CcdTargetMetadata(
+                    if (!grouped.TryGetValue(sourceName.viewGdiDeviceName, out var list))
+                    {
+                        list = [];
+                        grouped[sourceName.viewGdiDeviceName] = list;
+                    }
+
+                    list.Add(new CcdTargetMetadata(
                         targetName.monitorFriendlyDeviceName ?? string.Empty,
                         targetName.monitorDevicePath ?? string.Empty,
                         targetName.edidManufactureId,
                         targetName.edidProductCodeId,
                         targetName.outputTechnology,
                         targetName.connectorInstance,
-                        path.targetInfo.refreshRate.ToDouble());
+                        path.targetInfo.refreshRate.ToDouble()));
                 }
 
                 break;
@@ -209,6 +239,12 @@ public sealed class DisplayDiscoveryService : IDisposable
         catch
         {
             // Fall back to EnumDisplayMonitors metadata only.
+        }
+
+        var map = new Dictionary<string, CcdTargetMetadata>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (deviceName, targets) in grouped)
+        {
+            map[deviceName] = SelectPrimaryTarget(targets);
         }
 
         return map;

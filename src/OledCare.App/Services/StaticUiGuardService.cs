@@ -111,13 +111,35 @@ public sealed class StaticUiGuardService
         File.WriteAllBytes(outputPath, bmp);
     }
 
+    internal static bool TryParseRgbColorRef(string? rgbText, out uint colorRef)
+    {
+        colorRef = 0;
+        if (string.IsNullOrWhiteSpace(rgbText))
+        {
+            return false;
+        }
+
+        string[] parts = rgbText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 3 ||
+            !byte.TryParse(parts[0], out byte r) ||
+            !byte.TryParse(parts[1], out byte g) ||
+            !byte.TryParse(parts[2], out byte b))
+        {
+            return false;
+        }
+
+        colorRef = (uint)(r | (g << 8) | (b << 16));
+        return true;
+    }
+
     public bool IsTaskbarAutoHideEnabled()
     {
         try
         {
             var abd = new NativeMethods.APPBARDATA
             {
-                cbSize = (uint)Marshal.SizeOf<NativeMethods.APPBARDATA>()
+                cbSize = (uint)Marshal.SizeOf<NativeMethods.APPBARDATA>(),
+                hWnd = NativeMethods.FindWindowW("Shell_TrayWnd", null)
             };
             nuint state = NativeMethods.SHAppBarMessage(NativeMethods.ABM_GETSTATE, ref abd);
             return ((int)state & NativeMethods.ABS_AUTOHIDE) != 0;
@@ -165,29 +187,46 @@ public sealed class StaticUiGuardService
         ApplyDesktopIconsHidden(hide);
     }
 
-    public void SetBlackWallpaper(bool enable)
+    public (bool Success, string Message) SetBlackWallpaper(bool enable)
     {
         if (enable)
         {
             EnsureOriginalSnapshot();
             GenerateBlackBmp(_blackBmpPath);
-            ApplyWallpaper(_blackBmpPath, "0 0 0", "0", "0");
+            bool ok = ApplyWallpaper(_blackBmpPath, "0 0 0", "0", "0");
+            return (ok, ok ? "Pure #000000 OLED wallpaper applied." : "Failed to apply black wallpaper.");
         }
         else
         {
             var snap = LoadSnapshot();
-            if (snap is not null)
+            if (snap is null)
             {
-                ApplyWallpaper(snap.WallpaperPath, snap.BackgroundColorRgb, snap.WallpaperStyle, snap.TileWallpaper);
+                return (false, "No original Windows snapshot exists to restore your previous wallpaper. Set your preferred wallpaper in Windows Settings.");
             }
+
+            bool ok = ApplyWallpaper(snap.WallpaperPath, snap.BackgroundColorRgb, snap.WallpaperStyle, snap.TileWallpaper);
+            return (ok, ok ? "Original wallpaper restored." : "Failed to restore original wallpaper.");
         }
     }
 
     public void SetDarkMode(bool enable)
     {
         EnsureOriginalSnapshot();
-        int value = enable ? 0 : 1;
-        ApplyTheme(value, value);
+        if (enable)
+        {
+            ApplyTheme(0, 0);
+            return;
+        }
+
+        var snap = LoadSnapshot();
+        if (snap is not null && (snap.AppsUseLightTheme != 0 || snap.SystemUsesLightTheme != 0))
+        {
+            ApplyTheme(snap.AppsUseLightTheme, snap.SystemUsesLightTheme);
+        }
+        else
+        {
+            ApplyTheme(1, 1);
+        }
     }
 
     public (bool Success, string Message) RestoreOriginalWindowsState()
@@ -200,10 +239,16 @@ public sealed class StaticUiGuardService
 
         try
         {
-            ApplyTaskbarAutoHide(snap.TaskbarAutoHide);
-            ApplyDesktopIconsHidden(snap.DesktopIconsHidden);
-            ApplyWallpaper(snap.WallpaperPath, snap.BackgroundColorRgb, snap.WallpaperStyle, snap.TileWallpaper);
-            ApplyTheme(snap.AppsUseLightTheme, snap.SystemUsesLightTheme);
+            var failures = new List<string>();
+            if (!ApplyTaskbarAutoHide(snap.TaskbarAutoHide)) failures.Add("taskbar auto-hide");
+            if (!ApplyDesktopIconsHidden(snap.DesktopIconsHidden)) failures.Add("desktop icons");
+            if (!ApplyWallpaper(snap.WallpaperPath, snap.BackgroundColorRgb, snap.WallpaperStyle, snap.TileWallpaper)) failures.Add("wallpaper");
+            if (!ApplyTheme(snap.AppsUseLightTheme, snap.SystemUsesLightTheme)) failures.Add("theme");
+
+            if (failures.Count > 0)
+            {
+                return (false, $"Partial restore: failed to restore {string.Join(", ", failures)}. Snapshot preserved so you can retry.");
+            }
 
             if (File.Exists(_snapshotPath))
             {
@@ -218,17 +263,24 @@ public sealed class StaticUiGuardService
         }
     }
 
-    private static void ApplyTaskbarAutoHide(bool enable)
+    private static bool ApplyTaskbarAutoHide(bool enable)
     {
+        nint trayHwnd = NativeMethods.FindWindowW("Shell_TrayWnd", null);
+        if (trayHwnd == 0)
+        {
+            return false;
+        }
+
         var abd = new NativeMethods.APPBARDATA
         {
             cbSize = (uint)Marshal.SizeOf<NativeMethods.APPBARDATA>(),
+            hWnd = trayHwnd,
             lParam = enable ? NativeMethods.ABS_AUTOHIDE : 0
         };
-        NativeMethods.SHAppBarMessage(NativeMethods.ABM_SETSTATE, ref abd);
+        return NativeMethods.SHAppBarMessage(NativeMethods.ABM_SETSTATE, ref abd) != 0;
     }
 
-    private static void ApplyDesktopIconsHidden(bool hide)
+    private static bool ApplyDesktopIconsHidden(bool hide)
     {
         nint shellDefView = FindShellDefView();
         nint listView = shellDefView != 0
@@ -237,7 +289,7 @@ public sealed class StaticUiGuardService
 
         if (shellDefView == 0 || listView == 0)
         {
-            return;
+            return false;
         }
 
         bool currentlyHidden = !NativeMethods.IsWindowVisible(listView);
@@ -249,9 +301,11 @@ public sealed class StaticUiGuardService
                 NativeMethods.TOGGLE_DESKTOP_ICONS_CMD,
                 0);
         }
+
+        return true;
     }
 
-    private static void ApplyWallpaper(string path, string bgColorRgb, string style, string tile)
+    private static bool ApplyWallpaper(string path, string bgColorRgb, string style, string tile)
     {
         using (var colorsKey = Registry.CurrentUser.CreateSubKey(ColorsKeyPath))
         {
@@ -264,14 +318,22 @@ public sealed class StaticUiGuardService
             desktopKey.SetValue("TileWallpaper", string.IsNullOrWhiteSpace(tile) ? "0" : tile);
         }
 
-        NativeMethods.SystemParametersInfoW(
+        bool ok = NativeMethods.SystemParametersInfoW(
             NativeMethods.SPI_SETDESKWALLPAPER,
             0,
             path ?? string.Empty,
             NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE);
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            uint colorRef = TryParseRgbColorRef(bgColorRgb, out uint parsed) ? parsed : 0u;
+            NativeMethods.SetSysColors(1, [NativeMethods.COLOR_DESKTOP], [colorRef]);
+        }
+
+        return ok;
     }
 
-    private static void ApplyTheme(int appsUseLightTheme, int systemUsesLightTheme)
+    private static bool ApplyTheme(int appsUseLightTheme, int systemUsesLightTheme)
     {
         using (var personalizeKey = Registry.CurrentUser.CreateSubKey(PersonalizeKeyPath))
         {
@@ -287,6 +349,7 @@ public sealed class StaticUiGuardService
             NativeMethods.SMTO_ABORTIFHUNG,
             1000,
             out _);
+        return true;
     }
 
     private static nint FindDesktopListView()

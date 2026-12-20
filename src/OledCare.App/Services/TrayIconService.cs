@@ -9,7 +9,7 @@ public sealed class TrayIconService : IDisposable
     private readonly Forms.NotifyIcon _notifyIcon;
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Drawing.Icon _trayIcon;
-    private readonly nint _nativeIconHandle;
+    private readonly Drawing.Font _boldMenuFont;
     private bool _disposed;
 
     public event EventHandler? OpenDashboardRequested;
@@ -22,7 +22,7 @@ public sealed class TrayIconService : IDisposable
 
     public TrayIconService()
     {
-        (_trayIcon, _nativeIconHandle) = CreateOledIcon();
+        _trayIcon = CreateOledIcon();
 
         _menu = new Forms.ContextMenuStrip
         {
@@ -32,7 +32,8 @@ public sealed class TrayIconService : IDisposable
         };
 
         var openItem = new Forms.ToolStripMenuItem("Open Dashboard");
-        openItem.Font = new Drawing.Font(openItem.Font, Drawing.FontStyle.Bold);
+        _boldMenuFont = new Drawing.Font(openItem.Font, Drawing.FontStyle.Bold);
+        openItem.Font = _boldMenuFont;
         openItem.Click += (_, _) => OpenDashboardRequested?.Invoke(this, EventArgs.Empty);
 
         var pause30Item = new Forms.ToolStripMenuItem("Pause 30 minutes");
@@ -110,7 +111,7 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    private static (Drawing.Icon Icon, nint NativeHandle) CreateOledIcon()
+    private static Drawing.Icon CreateOledIcon()
     {
         using var bmp = new Drawing.Bitmap(32, 32);
         using (var g = Drawing.Graphics.FromImage(bmp))
@@ -131,7 +132,7 @@ public sealed class TrayIconService : IDisposable
         nint hIcon = bmp.GetHicon();
         Drawing.Icon icon = (Drawing.Icon)Drawing.Icon.FromHandle(hIcon).Clone();
         NativeMethods.DestroyIcon(hIcon);
-        return (icon, 0);
+        return icon;
     }
 
     public void Dispose()
@@ -145,10 +146,7 @@ public sealed class TrayIconService : IDisposable
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();
+        _boldMenuFont.Dispose();
         _trayIcon.Dispose();
-        if (_nativeIconHandle != 0)
-        {
-            NativeMethods.DestroyIcon(_nativeIconHandle);
-        }
     }
 }

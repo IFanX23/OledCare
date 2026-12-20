@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using OledCare.App.Interop;
@@ -20,11 +21,14 @@ public partial class OverlayWindow : Window
     private double _breathPhase;
     private IdleStage _lastStage = IdleStage.Active;
     private ScreensaverMode _lastMode = ScreensaverMode.PureBlack;
+    private RectInt? _lastAppliedBounds;
+    private bool _pendingInitialReposition;
 
     public OverlayWindow()
     {
         InitializeComponent();
         SourceInitialized += OnSourceInitialized;
+        ScreensaverCanvas.SizeChanged += OnScreensaverCanvasSizeChanged;
 
         _screensaverTimer = new DispatcherTimer
         {
@@ -67,14 +71,18 @@ public partial class OverlayWindow : Window
 
         _excludeFromCapture = excludeFromCapture;
 
-        NativeMethods.SetWindowPos(
-            _hwnd,
-            NativeMethods.HWND_TOPMOST,
-            bounds.Left,
-            bounds.Top,
-            bounds.Width,
-            bounds.Height,
-            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        if (wasHidden || _lastAppliedBounds != bounds)
+        {
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                bounds.Left,
+                bounds.Top,
+                bounds.Width,
+                bounds.Height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            _lastAppliedBounds = bounds;
+        }
 
         double clamped = Math.Clamp(targetOpacity, 0.0, 1.0);
         if (Math.Abs(clamped - _currentTargetOpacity) > 0.005 || wasHidden)
@@ -98,6 +106,8 @@ public partial class OverlayWindow : Window
         DotsPanel.Visibility = Visibility.Collapsed;
         _currentTargetOpacity = -1;
         _lastStage = IdleStage.Active;
+        _lastAppliedBounds = null;
+        _pendingInitialReposition = false;
 
         DimBackdrop.BeginAnimation(OpacityProperty, null);
         DimBackdrop.Opacity = 0;
@@ -217,14 +227,56 @@ public partial class OverlayWindow : Window
         }
     }
 
+    private void OnScreensaverCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_pendingInitialReposition ||
+            ScreensaverCanvas.Visibility != Visibility.Visible ||
+            ScreensaverCanvas.ActualWidth <= 0 ||
+            ScreensaverCanvas.ActualHeight <= 0)
+        {
+            return;
+        }
+
+        _pendingInitialReposition = false;
+        if (_lastMode == ScreensaverMode.DriftingClock)
+        {
+            RepositionElement(ClockPanel, 240, 120);
+        }
+        else if (_lastMode == ScreensaverMode.BreathingDots)
+        {
+            RepositionElement(DotsPanel, 90, 40);
+        }
+    }
+
     private void RepositionElement(FrameworkElement element, double estWidth, double estHeight)
     {
-        double w = ActualWidth > 0 ? ActualWidth : 1280;
-        double h = ActualHeight > 0 ? ActualHeight : 720;
+        double w = ScreensaverCanvas.ActualWidth > 0 ? ScreensaverCanvas.ActualWidth : ActualWidth;
+        double h = ScreensaverCanvas.ActualHeight > 0 ? ScreensaverCanvas.ActualHeight : ActualHeight;
+
+        if (w <= 0 || h <= 0)
+        {
+            _pendingInitialReposition = true;
+            if (_lastAppliedBounds is { IsEmpty: false } b)
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                w = b.Width / scaleX;
+                h = b.Height / scaleY;
+            }
+            else
+            {
+                w = 1280;
+                h = 720;
+            }
+        }
+
+        double elemW = element.ActualWidth > 0 ? element.ActualWidth : estWidth;
+        double elemH = element.ActualHeight > 0 ? element.ActualHeight : estHeight;
         double marginX = Math.Max(40, w * 0.10);
         double marginY = Math.Max(40, h * 0.10);
-        double maxX = Math.Max(marginX, w - estWidth - marginX);
-        double maxY = Math.Max(marginY, h - estHeight - marginY);
+        double maxX = Math.Max(marginX, w - elemW - marginX);
+        double maxY = Math.Max(marginY, h - elemH - marginY);
 
         double x = marginX + _rng.NextDouble() * (maxX - marginX);
         double y = marginY + _rng.NextDouble() * (maxY - marginY);

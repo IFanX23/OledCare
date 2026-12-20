@@ -60,7 +60,29 @@ public sealed class DisplayUsageRecord
             return [];
         }
 
-        var map = DailyHistory.ToDictionary(e => e.DateKey, StringComparer.Ordinal);
+        var map = new Dictionary<string, DailyUsageEntry>(StringComparer.Ordinal);
+        foreach (var item in DailyHistory)
+        {
+            if (string.IsNullOrWhiteSpace(item.DateKey))
+            {
+                continue;
+            }
+
+            if (map.TryGetValue(item.DateKey, out var agg))
+            {
+                agg.ActiveMinutes += item.ActiveMinutes;
+                agg.EffectiveWearMinutes += item.EffectiveWearMinutes;
+            }
+            else
+            {
+                map[item.DateKey] = new DailyUsageEntry
+                {
+                    DateKey = item.DateKey,
+                    ActiveMinutes = item.ActiveMinutes,
+                    EffectiveWearMinutes = item.EffectiveWearMinutes
+                };
+            }
+        }
         var result = new List<DailyUsageEntry>(days);
         for (int i = days - 1; i >= 0; i--)
         {

@@ -13,9 +13,14 @@ internal static class NativeMethods
     public const int WM_SETTINGCHANGE = 0x001A;
     public const int SC_MONITORPOWER = 0xF170;
     public const int MONITOR_OFF = 2;
+    // Undocumented Explorer SHELLDLL_DefView command ID used to toggle desktop icon visibility.
     public const int TOGGLE_DESKTOP_ICONS_CMD = 0x7402;
     public const nint HWND_BROADCAST = 0xFFFF;
     public const uint SMTO_ABORTIFHUNG = 0x0002;
+    public const int WM_POWERBROADCAST = 0x0218;
+    public const int PBT_POWERSETTINGCHANGE = 0x8013;
+    public const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+    public static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
 
     // Hotkey modifiers & keys
     public const uint MOD_ALT = 0x0001;
@@ -26,6 +31,9 @@ internal static class NativeMethods
     public const int VK_LBUTTON = 0x01;
     public const int VK_RBUTTON = 0x02;
     public const int VK_MBUTTON = 0x04;
+    public const int VK_XBUTTON1 = 0x05;
+    public const int VK_XBUTTON2 = 0x06;
+    public const int COLOR_DESKTOP = 1;
 
     // Window styles
     public const int GWL_STYLE = -16;
@@ -56,6 +64,7 @@ internal static class NativeMethods
 
     // DWM attributes
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_CLOAKED = 14;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_CAPTION_COLOR = 35;
@@ -91,7 +100,9 @@ internal static class NativeMethods
 
     // Power
     public const int SystemExecutionState = 16;
+    public const uint ES_SYSTEM_REQUIRED = 0x00000001;
     public const uint ES_DISPLAY_REQUIRED = 0x00000002;
+    public const uint ES_CONTINUOUS = 0x80000000;
 
     // Desktop access
     public const uint DESKTOP_READOBJECTS = 0x0001;
@@ -302,6 +313,14 @@ internal static class NativeMethods
         public string szPhysicalMonitorDescription;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POWERBROADCAST_SETTING
+    {
+        public Guid PowerSetting;
+        public uint DataLength;
+        public byte Data;
+    }
+
     // user32.dll
     [DllImport("user32.dll")]
     public static extern bool EnumDisplayMonitors(nint hdc, nint lprcClip, MonitorEnumProc lpfnEnum, nint dwData);
@@ -416,6 +435,18 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
 
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(nint hWndParent, EnumWindowsProc lpEnumFunc, nint lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetSysColors(int cElements, int[] lpaElements, uint[] lpaRgbValues);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint RegisterPowerSettingNotification(nint hRecipient, ref Guid powerSettingGuid, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool UnregisterPowerSettingNotification(nint handle);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern nint FindWindowW(string? lpClassName, string? lpWindowName);
 
@@ -466,6 +497,12 @@ internal static class NativeMethods
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(nint hwnd, int attr, out RECT pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(nint hwnd, int attr, out int pvAttribute, int cbAttribute);
+
+    public static bool IsWindowCloaked(nint hwnd) =>
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
     // shcore.dll
     [DllImport("shcore.dll")]
     public static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
@@ -489,6 +526,9 @@ internal static class NativeMethods
     // kernel32.dll
     [DllImport("kernel32.dll")]
     public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint SetThreadExecutionState(uint esFlags);
 
     // dxva2.dll
     [DllImport("dxva2.dll", SetLastError = true)]

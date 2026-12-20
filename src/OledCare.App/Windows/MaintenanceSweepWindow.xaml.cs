@@ -83,6 +83,8 @@ public partial class MaintenanceSweepWindow : Window
             NativeMethods.SWP_SHOWWINDOW);
 
         Focus();
+        NativeMethods.SetThreadExecutionState(
+            NativeMethods.ES_CONTINUOUS | NativeMethods.ES_DISPLAY_REQUIRED | NativeMethods.ES_SYSTEM_REQUIRED);
         RenderFrame();
         _renderTimer.Start();
         _hudHideTimer.Start();
@@ -214,9 +216,16 @@ public partial class MaintenanceSweepWindow : Window
         }
         else if (e.Key == Key.H)
         {
-            HudOverlay.Visibility = HudOverlay.Visibility == Visibility.Visible
-                ? Visibility.Collapsed
-                : Visibility.Visible;
+            if (HudOverlay.Visibility == Visibility.Visible)
+            {
+                HudOverlay.Visibility = Visibility.Collapsed;
+                Cursor = Cursors.None;
+                _hudHideTimer.Stop();
+            }
+            else
+            {
+                ShowHudBriefly();
+            }
         }
         else
         {
@@ -226,6 +235,7 @@ public partial class MaintenanceSweepWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
         _renderTimer.Stop();
         _hudHideTimer.Stop();
     }

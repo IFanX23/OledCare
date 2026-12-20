@@ -36,12 +36,25 @@ public sealed class PixelShiftService
         "TextInputHost"
     };
 
+    private readonly object _lock = new();
     private readonly Dictionary<nint, TrackedWindowShift> _tracked = [];
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private int _orbitStep;
     private DateTime _lastShiftUtc = DateTime.MinValue;
 
-    public int TrackedWindowCount => _tracked.Count;
+    public int TrackedWindowCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _tracked.Count;
+            }
+        }
+    }
+
+    internal static (int AppliedDx, int AppliedDy) ComputeActualAppliedDelta(RectInt baseRect, RectInt actualRect) =>
+        (actualRect.Left - baseRect.Left, actualRect.Top - baseRect.Top);
 
     public void Tick(
         IReadOnlyList<DisplayInfo> oledDisplays,
@@ -54,18 +67,35 @@ public sealed class PixelShiftService
             return;
         }
 
-        int intervalSeconds = Math.Clamp(settings.PixelShiftIntervalSeconds, 30, 3600);
-        if ((nowUtc - _lastShiftUtc).TotalSeconds < intervalSeconds)
+        int orbitStep;
+        int radius;
+        lock (_lock)
+        {
+            int intervalSeconds = Math.Clamp(settings.PixelShiftIntervalSeconds, 30, 3600);
+            if ((nowUtc - _lastShiftUtc).TotalSeconds < intervalSeconds)
+            {
+                return;
+            }
+
+            _lastShiftUtc = nowUtc;
+            _orbitStep = (_orbitStep + 1) % PixelShiftCalculator.OrbitStepCount;
+            orbitStep = _orbitStep;
+            radius = Math.Clamp(settings.PixelShiftRadiusPx, 1, 6);
+        }
+
+        var oledByHandle = new Dictionary<nint, DisplayInfo>();
+        foreach (var d in oledDisplays)
+        {
+            if (d.MonitorHandle != 0)
+            {
+                oledByHandle.TryAdd(d.MonitorHandle, d);
+            }
+        }
+
+        if (oledByHandle.Count == 0)
         {
             return;
         }
-
-        _lastShiftUtc = nowUtc;
-        _orbitStep = (_orbitStep + 1) % PixelShiftCalculator.OrbitStepCount;
-        int radius = Math.Clamp(settings.PixelShiftRadiusPx, 1, 6);
-
-        var oledByHandle = oledDisplays.ToDictionary(d => d.MonitorHandle);
-        var aliveHwnds = new HashSet<nint>();
 
         NativeMethods.EnumWindows((hwnd, _) =>
         {
@@ -74,28 +104,36 @@ public sealed class PixelShiftService
                 return true;
             }
 
-            aliveHwnds.Add(hwnd);
-
-            if (_tracked.TryGetValue(hwnd, out var tracked))
+            TrackedWindowShift tracked;
+            lock (_lock)
             {
-                // If user moved/resized the window manually, reset baseline instead of fighting them.
-                if (!RectsApproxEqual(currentRect, tracked.LastShiftedRect, 2))
+                if (_tracked.TryGetValue(hwnd, out var existing))
                 {
-                    tracked.AppliedDx = 0;
-                    tracked.AppliedDy = 0;
-                    tracked.LastShiftedRect = currentRect;
+                    tracked = existing;
+                    // If user moved/resized the window manually, reset baseline instead of fighting them.
+                    if (!RectsApproxEqual(currentRect, tracked.LastShiftedRect, 2))
+                    {
+                        tracked.AppliedDx = 0;
+                        tracked.AppliedDy = 0;
+                        tracked.LastShiftedRect = currentRect;
+                    }
+                }
+                else
+                {
+                    tracked = new TrackedWindowShift { LastShiftedRect = currentRect };
                 }
             }
-            else
-            {
-                tracked = new TrackedWindowShift { LastShiftedRect = currentRect };
-            }
+
+            RectInt baseRect = PixelShiftCalculator.ComputeRestoreRect(
+                currentRect,
+                tracked.AppliedDx,
+                tracked.AppliedDy);
 
             var shift = PixelShiftCalculator.ComputeNextShift(
                 currentRect,
                 tracked.AppliedDx,
                 tracked.AppliedDy,
-                _orbitStep,
+                orbitStep,
                 radius,
                 display.WorkArea);
 
@@ -115,32 +153,49 @@ public sealed class PixelShiftService
 
             if (moved && NativeMethods.GetWindowRect(hwnd, out var actual))
             {
-                tracked.AppliedDx = shift.NewAppliedDx;
-                tracked.AppliedDy = shift.NewAppliedDy;
-                tracked.LastShiftedRect = actual.ToRectInt();
-                _tracked[hwnd] = tracked;
+                RectInt actualRect = actual.ToRectInt();
+                var (actualDx, actualDy) = ComputeActualAppliedDelta(baseRect, actualRect);
+                lock (_lock)
+                {
+                    tracked.AppliedDx = actualDx;
+                    tracked.AppliedDy = actualDy;
+                    tracked.LastShiftedRect = actualRect;
+                    _tracked[hwnd] = tracked;
+                }
             }
 
             return true;
         }, 0);
 
         // Drop closed windows from tracking.
-        var stale = _tracked.Keys.Where(h => !NativeMethods.IsWindow(h)).ToList();
-        foreach (nint h in stale)
+        lock (_lock)
         {
-            _tracked.Remove(h);
+            var stale = _tracked.Keys.Where(h => !NativeMethods.IsWindow(h)).ToList();
+            foreach (nint h in stale)
+            {
+                _tracked.Remove(h);
+            }
         }
     }
 
     public int RestoreAll()
     {
-        if (_tracked.Count == 0)
+        List<KeyValuePair<nint, TrackedWindowShift>> snapshot;
+        lock (_lock)
         {
-            return 0;
+            if (_tracked.Count == 0)
+            {
+                return 0;
+            }
+
+            snapshot = [.. _tracked];
+            _tracked.Clear();
+            _orbitStep = 0;
+            _lastShiftUtc = DateTime.MinValue;
         }
 
         int restored = 0;
-        foreach (var (hwnd, tracked) in _tracked.ToList())
+        foreach (var (hwnd, tracked) in snapshot)
         {
             if (tracked.AppliedDx == 0 && tracked.AppliedDy == 0)
             {
@@ -181,9 +236,6 @@ public sealed class PixelShiftService
             }
         }
 
-        _tracked.Clear();
-        _orbitStep = 0;
-        _lastShiftUtc = DateTime.MinValue;
         return restored;
     }
 

@@ -25,6 +25,23 @@ internal static class Program
         RunTest("JsonFileStore atomic round-trip & corrupt JSON recovery", TestJsonFileStore);
         RunTest("UsageStatsData accumulation, 7-day padding & pruning", TestUsageStats);
         RunTest("StaticUiGuardService black BMP (822B) & snapshot immutability", TestStaticUiGuardIsolated);
+        RunTest("ProtectionOrchestrator hardware dim target transitions", TestHardwareDimTargetResolution);
+        RunTest("BrightnessService Dimmed -> Blackout -> Restore (WMI)", TestBrightnessDimToBlackoutAndRestoreWmi);
+        RunTest("BrightnessService Dimmed -> Blackout -> Restore (DDC)", TestBrightnessDimToBlackoutAndRestoreDdc);
+        RunTest("BrightnessService async dim/restore race (aborts stale probe)", TestBrightnessDimRestoreProbeRace);
+        RunTest("BrightnessService async dim/restoreAll race (aborts & serializes)", TestBrightnessDimRestoreAllRace);
+        RunTest("BrightnessService dim/blackout race (stale dim cannot override 0%)", TestBrightnessDimBlackoutRace);
+        RunTest("BrightnessService failed dim does not save original", TestBrightnessFailedDimDoesNotSaveOriginal);
+        RunTest("JsonFileStore TrySaveAtomic success & locked-file recovery", TestJsonFileStoreTrySaveAtomic);
+        RunTest("SystemActivityService fullscreen & occlusion classification", TestFullscreenCandidateClassification);
+        RunTest("PixelShiftService actual delta avoids baseline drift", TestPixelShiftDriftAndDedupe);
+        RunTest("InputActivityTracker jitter filtering & concurrent wake", TestInputActivityTrackerJitterAndWake);
+        RunTest("StaticUiGuardService RGB COLORREF parsing", TestStaticUiGuardRgbParsing);
+        RunTest("DisplayDiscoveryService cloned target selection", TestDisplayDiscoveryClonedTargetSelection);
+        RunTest("BrightnessService refresh updates undimmed & skips dimmed", TestBrightnessServiceRefreshUndimmed);
+        RunTest("ProtectionOrchestrator pause precedence & short-circuit", TestOrchestratorPausePrecedence);
+        RunTest("HardwareDimController transition, percent change & lock", TestOrchestratorHardwareDimSequencing);
+        RunTest("ProtectionOrchestrator rest-cycle & display-off accounting", TestOrchestratorRestCycleAndDisplayOff);
 
         Console.WriteLine();
         Console.WriteLine("Live Read-Only Windows API Smoke Checks:");
@@ -84,6 +101,7 @@ internal static class Program
         Assert(EdidDecoder.IsLikelyOled("DEL", "DELL AW3423DW OLED", "", isInternal: false), "Name containing OLED should match");
         Assert(!EdidDecoder.IsLikelyOled("DEL", "DELL U2723QE", "", isInternal: false), "External IPS monitor should not match OLED");
         Assert(!EdidDecoder.IsLikelyOled("SDC", "External Monitor", "", isInternal: false), "External SDC without OLED token should not auto-flag");
+        Assert(!EdidDecoder.IsLikelyOled("SDC", "LTN156HL01", @"\\?\DISPLAY#SDC324C#4&1234", isInternal: true), "Internal SDC LCD without ATNA/OLED token must not auto-flag");
     }
 
     private static void TestWearCalculator()
@@ -215,6 +233,14 @@ internal static class Program
         rec.AddActiveMinutes(5.0, 80, today.AddDays(-40));
         rec.PruneHistory(today);
         Assert(rec.DailyHistory.Count == 1, "Entries older than 30 days must be pruned");
+
+        // Duplicate DateKey entries must aggregate instead of throwing.
+        string dupKey = today.ToString("yyyy-MM-dd");
+        rec.DailyHistory.Add(new DailyUsageEntry { DateKey = dupKey, ActiveMinutes = 15.0, EffectiveWearMinutes = 10.0 });
+        rec.DailyHistory.Add(new DailyUsageEntry { DateKey = "", ActiveMinutes = 99.0, EffectiveWearMinutes = 99.0 });
+        var aggregated = rec.GetLastNDays(7, today);
+        AssertApprox(aggregated[^1].ActiveMinutes, 35.0, 1e-6, "Duplicate DateKey ActiveMinutes must sum");
+        Assert(aggregated[^1].EffectiveWearMinutes > 10.0, "Duplicate DateKey EffectiveWearMinutes must sum");
     }
 
     private static void TestStaticUiGuardIsolated()
@@ -255,6 +281,549 @@ internal static class Program
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    private static DisplayInfo CreateInternalDisplay(string id = "INT-1") => new()
+    {
+        HardwareId = id,
+        DeviceName = @"\\.\DISPLAY1",
+        IsInternal = true,
+        MonitorHandle = 101,
+        HardwareBrightnessSupported = true,
+        CurrentHardwareBrightness = 80
+    };
+
+    private static DisplayInfo CreateExternalDisplay(string id = "EXT-1", nint handle = 202) => new()
+    {
+        HardwareId = id,
+        DeviceName = @"\\.\DISPLAY2",
+        IsInternal = false,
+        MonitorHandle = handle,
+        HardwareBrightnessSupported = true,
+        CurrentHardwareBrightness = 80
+    };
+
+    private static void TestHardwareDimTargetResolution()
+    {
+        var enabled = new PowerProfileSettings
+        {
+            HardwareBacklightDimEnabled = true,
+            HardwareBacklightDimPercent = 15
+        };
+
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(enabled, true, IdleStage.Active) is null, "Active must return null");
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(enabled, true, IdleStage.Dimmed) == 15, "Dimmed must return configured percent");
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(enabled, true, IdleStage.Blackout) == 0, "Blackout must return 0");
+
+        var disabled = new PowerProfileSettings
+        {
+            HardwareBacklightDimEnabled = false,
+            HardwareBacklightDimPercent = 15
+        };
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(disabled, true, IdleStage.Dimmed) is null, "Disabled dim must return null");
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(disabled, true, IdleStage.Blackout) is null, "Disabled blackout must return null");
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(enabled, false, IdleStage.Blackout) is null, "Unsupported display must return null");
+
+        var outOfRangeLow = new PowerProfileSettings { HardwareBacklightDimEnabled = true, HardwareBacklightDimPercent = -10 };
+        var outOfRangeHigh = new PowerProfileSettings { HardwareBacklightDimEnabled = true, HardwareBacklightDimPercent = 150 };
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(outOfRangeLow, true, IdleStage.Dimmed) == 0, "Negative percent must clamp to 0");
+        Assert(ProtectionOrchestrator.ResolveHardwareDimTarget(outOfRangeHigh, true, IdleStage.Dimmed) == 100, "Percent > 100 must clamp to 100");
+    }
+
+    private static void TestBrightnessDimToBlackoutAndRestoreWmi()
+    {
+        int getCalls = 0;
+        var setCalls = new List<int>();
+        var backend = new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () =>
+            {
+                Interlocked.Increment(ref getCalls);
+                return 80;
+            },
+            SetWmiBrightness: level =>
+            {
+                lock (setCalls) setCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false);
+
+        var service = new BrightnessService(backend);
+        var display = CreateInternalDisplay();
+
+        service.DimDisplayAsync(display, 15).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 15, "After Dim(15), brightness must be 15");
+
+        service.DimDisplayAsync(display, 0).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 0, "After Blackout Dim(0), brightness must be 0");
+        Assert(getCalls == 1, $"Expected single original probe, got {getCalls}");
+
+        service.RestoreDisplayAsync(display).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 80, "After Restore, brightness must return to 80");
+        Assert(setCalls.SequenceEqual([15, 0, 80]), $"Unexpected WMI set sequence: [{string.Join(", ", setCalls)}]");
+    }
+
+    private static void TestBrightnessDimToBlackoutAndRestoreDdc()
+    {
+        int getCalls = 0;
+        var setCalls = new List<uint>();
+        var backend = new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () => null,
+            SetWmiBrightness: _ => false,
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                Interlocked.Increment(ref getCalls);
+                min = 10;
+                current = 90; // 80% of [10..110]
+                max = 110;
+                return true;
+            },
+            SetDdcBrightness: (_, raw) =>
+            {
+                lock (setCalls) setCalls.Add(raw);
+                return true;
+            });
+
+        var service = new BrightnessService(backend);
+        var display = CreateExternalDisplay();
+
+        service.DimDisplayAsync(display, 15).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 15, "DDC Dim(15) brightness mismatch");
+
+        service.DimDisplayAsync(display, 0).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 0, "DDC Blackout Dim(0) brightness mismatch");
+        Assert(getCalls == 1, $"Expected single DDC original probe, got {getCalls}");
+
+        service.RestoreDisplayAsync(display).GetAwaiter().GetResult();
+        Assert(display.CurrentHardwareBrightness == 80, "DDC Restore brightness mismatch");
+        Assert(setCalls.SequenceEqual([25u, 10u, 90u]), $"Unexpected DDC set sequence: [{string.Join(", ", setCalls)}]");
+    }
+
+    private static void TestBrightnessDimRestoreProbeRace()
+    {
+        using var enteredGet = new ManualResetEventSlim(false);
+        using var releaseGet = new ManualResetEventSlim(false);
+        var setCalls = new List<int>();
+        var backend = new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () =>
+            {
+                enteredGet.Set();
+                Assert(releaseGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting to release WMI probe");
+                return 80;
+            },
+            SetWmiBrightness: level =>
+            {
+                lock (setCalls) setCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false);
+
+        var service = new BrightnessService(backend);
+        var display = CreateInternalDisplay();
+
+        Task dimTask = service.DimDisplayAsync(display, 15);
+        Assert(enteredGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting for WMI probe entry");
+
+        Task restoreTask = service.RestoreDisplayAsync(display);
+        releaseGet.Set();
+
+        Assert(Task.WhenAll(dimTask, restoreTask).Wait(TimeSpan.FromSeconds(5)), "Tasks did not finish in time");
+        Assert(setCalls.Count == 0, $"Stale dim must abort without writing hardware, got [{string.Join(", ", setCalls)}]");
+        Assert(display.CurrentHardwareBrightness == 80, "CurrentHardwareBrightness must stay 80");
+    }
+
+    private static void TestBrightnessDimRestoreAllRace()
+    {
+        // Case 1: RestoreAllAsync while DimDisplayAsync is still probing.
+        using var enteredGet = new ManualResetEventSlim(false);
+        using var releaseGet = new ManualResetEventSlim(false);
+        var probeSetCalls = new List<int>();
+        var probeService = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () =>
+            {
+                enteredGet.Set();
+                Assert(releaseGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting to release probe");
+                return 80;
+            },
+            SetWmiBrightness: level =>
+            {
+                lock (probeSetCalls) probeSetCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false));
+
+        var d1 = CreateInternalDisplay("INT-RACE-1");
+        Task dimProbeTask = probeService.DimDisplayAsync(d1, 15);
+        Assert(enteredGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting for WMI probe");
+
+        Task restoreAllAsyncTask = probeService.RestoreAllAsync();
+        releaseGet.Set();
+        Assert(Task.WhenAll(dimProbeTask, restoreAllAsyncTask).Wait(TimeSpan.FromSeconds(5)), "RestoreAllAsync race timed out");
+        Assert(probeSetCalls.Count == 0, $"RestoreAllAsync must abort in-flight dim probe, got [{string.Join(", ", probeSetCalls)}]");
+
+        // Case 2: Synchronous RestoreAll while SetWmiBrightness(15) is already executing.
+        using var enteredSet = new ManualResetEventSlim(false);
+        using var releaseSet = new ManualResetEventSlim(false);
+        var setCalls = new List<int>();
+        int firstSet = 1;
+        var setService = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () => 80,
+            SetWmiBrightness: level =>
+            {
+                if (Interlocked.Exchange(ref firstSet, 0) == 1)
+                {
+                    enteredSet.Set();
+                    Assert(releaseSet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting to release SetWmiBrightness");
+                }
+                lock (setCalls) setCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false));
+
+        var d2 = CreateInternalDisplay("INT-RACE-2");
+        Task dimSetTask = setService.DimDisplayAsync(d2, 15);
+        Assert(enteredSet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting for SetWmiBrightness entry");
+
+        Task restoreAllTask = Task.Run(setService.RestoreAll);
+        Thread.Sleep(50);
+        releaseSet.Set();
+
+        Assert(Task.WhenAll(dimSetTask, restoreAllTask).Wait(TimeSpan.FromSeconds(5)), "RestoreAll race timed out");
+        Assert(setCalls.SequenceEqual([15, 80]), $"RestoreAll must restore after in-flight set completes, got [{string.Join(", ", setCalls)}]");
+        Assert(d2.CurrentHardwareBrightness == 80, $"Expected restored brightness 80, got {d2.CurrentHardwareBrightness}");
+    }
+
+    private static void TestBrightnessDimBlackoutRace()
+    {
+        using var enteredGet = new ManualResetEventSlim(false);
+        using var releaseGet = new ManualResetEventSlim(false);
+        int callIndex = 0;
+        var setCalls = new List<int>();
+        var service = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () =>
+            {
+                if (Interlocked.Increment(ref callIndex) == 1)
+                {
+                    enteredGet.Set();
+                    Assert(releaseGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting to release first probe");
+                }
+                return 80;
+            },
+            SetWmiBrightness: level =>
+            {
+                lock (setCalls) setCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false));
+
+        var display = CreateInternalDisplay();
+        Task dim15 = service.DimDisplayAsync(display, 15);
+        Assert(enteredGet.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting for dim(15) probe");
+
+        Task dim0 = service.DimDisplayAsync(display, 0);
+        releaseGet.Set();
+        Assert(Task.WhenAll(dim15, dim0).Wait(TimeSpan.FromSeconds(5)), "Dim/Blackout race timed out");
+
+        Assert(setCalls.SequenceEqual([0]), $"Stale dim(15) must not run after blackout dim(0), got [{string.Join(", ", setCalls)}]");
+        Assert(display.CurrentHardwareBrightness == 0, "Brightness must remain 0 after blackout race");
+
+        service.RestoreDisplayAsync(display).GetAwaiter().GetResult();
+        Assert(setCalls.SequenceEqual([0, 80]), $"Restore must return to 80, got [{string.Join(", ", setCalls)}]");
+    }
+
+    private static void TestBrightnessFailedDimDoesNotSaveOriginal()
+    {
+        var setCalls = new List<int>();
+        var service = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () => 80,
+            SetWmiBrightness: level =>
+            {
+                lock (setCalls) setCalls.Add(level);
+                return false;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false));
+
+        var display = CreateInternalDisplay();
+        service.DimDisplayAsync(display, 15).GetAwaiter().GetResult();
+        Assert(setCalls.SequenceEqual([15]), "Expected single failed dim attempt");
+        Assert(display.CurrentHardwareBrightness == 80, "Failed dim must not change CurrentHardwareBrightness");
+
+        service.RestoreDisplayAsync(display).GetAwaiter().GetResult();
+        Assert(setCalls.SequenceEqual([15]), "Restore must not run when initial dim failed");
+    }
+
+    private static void TestJsonFileStoreTrySaveAtomic()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"OledCareTrySaveTest_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            string path = Path.Combine(tempDir, "settings.json");
+            var settings = AppSettings.CreateDefault();
+            Assert(JsonFileStore.TrySaveAtomic(path, settings, out string? okErr, maxAttempts: 2) && okErr is null, "TrySaveAtomic should succeed on writable path");
+
+            // Lock target file exclusively so atomic replace fails cleanly with IOException caught.
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                bool saved = JsonFileStore.TrySaveAtomic(path, settings, out string? err, maxAttempts: 2);
+                Assert(!saved, "TrySaveAtomic must return false when target file is locked");
+                Assert(!string.IsNullOrWhiteSpace(err), "TrySaveAtomic failure must include an error message");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static void TestFullscreenCandidateClassification()
+    {
+        var mon = new RectInt(0, 0, 1920, 1080);
+        const long wsCaption = 0x00C00000L;
+        const long wsThickFrame = 0x00040000L;
+        const long wsPopup = 0x80000000L;
+        const long wsExTopmost = 0x00000008L;
+        const long wsExTransparent = 0x00000020L;
+        const long wsExNoActivate = 0x08000000L;
+
+        Assert(!SystemActivityService.IsFullscreenWindowCandidate(mon, mon, wsPopup, isZoomed: true, "Chrome_WidgetWin_1"), "Maximized custom-chrome window with auto-hide taskbar must not trigger fullscreen");
+        Assert(SystemActivityService.IsFullscreenWindowCandidate(mon, mon, wsPopup, isZoomed: false, "GameWindowClass"), "Borderless fullscreen window must trigger fullscreen");
+        Assert(!SystemActivityService.IsFullscreenWindowCandidate(mon, mon, wsCaption | wsThickFrame, isZoomed: true, "ApplicationFrameWindow"), "Maximized UWP frame must not trigger fullscreen");
+        Assert(SystemActivityService.IsFullscreenWindowCandidate(mon, mon, wsCaption, isZoomed: false, "ApplicationFrameWindow"), "Fullscreen UWP frame without thickframe must trigger fullscreen");
+        Assert(!SystemActivityService.IsFullscreenWindowCandidate(new RectInt(10, 10, 1910, 1070), mon, wsPopup, isZoomed: false, "Popup"), "Window not covering bounds must not trigger fullscreen");
+
+        Assert(SystemActivityService.IsOccludingNormalWindow(new RectInt(100, 100, 900, 700), exStyle: 0), "Standard app window must occlude lower Z-order");
+        Assert(!SystemActivityService.IsOccludingNormalWindow(new RectInt(100, 100, 900, 700), wsExTopmost), "Topmost window must not count as normal occluder");
+        Assert(!SystemActivityService.IsOccludingNormalWindow(new RectInt(100, 100, 900, 700), wsExTransparent), "Click-through overlay must not occlude");
+        Assert(!SystemActivityService.IsOccludingNormalWindow(new RectInt(100, 100, 900, 700), wsExNoActivate), "No-activate overlay must not occlude");
+        Assert(!SystemActivityService.IsOccludingNormalWindow(new RectInt(0, 0, 100, 100), exStyle: 0), "Tiny window must not occlude");
+    }
+
+    private static void TestPixelShiftDriftAndDedupe()
+    {
+        var initial = new RectInt(200, 200, 1000, 700);
+        RectInt current = initial;
+        int appliedDx = 0;
+        int appliedDy = 0;
+        var workArea = new RectInt(0, 0, 1920, 1080);
+
+        for (int step = 1; step <= PixelShiftCalculator.OrbitStepCount; step++)
+        {
+            RectInt baseRect = PixelShiftCalculator.ComputeRestoreRect(current, appliedDx, appliedDy);
+            var shift = PixelShiftCalculator.ComputeNextShift(current, appliedDx, appliedDy, step % PixelShiftCalculator.OrbitStepCount, 2, workArea);
+            Assert(shift.ShouldMove, $"Step {step} should compute move");
+
+            // Simulate window clamping X movement by 1px (e.g., DPI rounding / WM_WINDOWPOSCHANGING).
+            int clampedDx = Math.Sign(shift.TargetRect.Left - current.Left) * Math.Max(0, Math.Abs(shift.TargetRect.Left - current.Left) - 1);
+            int clampedDy = shift.TargetRect.Top - current.Top;
+            RectInt actual = current.Offset(clampedDx, clampedDy);
+
+            (appliedDx, appliedDy) = PixelShiftService.ComputeActualAppliedDelta(baseRect, actual);
+            current = actual;
+        }
+
+        RectInt restored = PixelShiftCalculator.ComputeRestoreRect(current, appliedDx, appliedDy);
+        Assert(restored == initial, $"Restore after clamped shifts must return exact initial rect {initial}, got {restored}");
+    }
+
+    private static void TestInputActivityTrackerJitterAndWake()
+    {
+        var tracker = new InputActivityTracker();
+
+        var init = tracker.Evaluate(500, 500, true, 1000, false, false, 6);
+        Assert(!init.AnyActivity && !init.CursorOrClickActivity, "Initial sample must not report activity");
+
+        var jitter = tracker.Evaluate(501, 500, true, 1050, false, false, 6);
+        Assert(!jitter.AnyActivity, "1px cursor jitter inside deadzone must be ignored");
+
+        var jitterWithKey = tracker.Evaluate(502, 500, true, 1100, false, keyboardActivity: true, 6);
+        Assert(jitterWithKey.AnyActivity && !jitterWithKey.CursorOrClickActivity, "Concurrent 1px jitter + keyboard tap must wake without forcing cursor monitor");
+
+        var jitterWithClick = tracker.Evaluate(503, 500, true, 1150, mouseButtonActivity: true, keyboardActivity: false, 6);
+        Assert(jitterWithClick.AnyActivity && jitterWithClick.CursorOrClickActivity, "Concurrent 1px jitter + fast click must wake cursor monitor");
+
+        var scrollOnly = tracker.Evaluate(503, 500, true, 1200, false, false, 6);
+        Assert(scrollOnly.AnyActivity && !scrollOnly.CursorOrClickActivity, "Tick advance without cursor movement (scroll wheel) must wake");
+
+        var realMove = tracker.Evaluate(520, 500, true, 1250, false, false, 6);
+        Assert(realMove.AnyActivity && realMove.CursorOrClickActivity, "Cursor move past deadzone must wake cursor monitor");
+    }
+
+    private static void TestStaticUiGuardRgbParsing()
+    {
+        Assert(StaticUiGuardService.TryParseRgbColorRef("0 120 215", out uint c1) && c1 == 0x00D77800u, "Standard RGB -> Win32 COLORREF BGR");
+        Assert(StaticUiGuardService.TryParseRgbColorRef("  255   0  128 ", out uint c2) && c2 == 0x008000FFu, "Whitespace-padded RGB must parse");
+        Assert(!StaticUiGuardService.TryParseRgbColorRef("", out _), "Empty string must fail");
+        Assert(!StaticUiGuardService.TryParseRgbColorRef("999 0 0", out _), "Out-of-range byte must fail");
+        Assert(!StaticUiGuardService.TryParseRgbColorRef("abc def ghi", out _), "Non-numeric RGB must fail");
+        Assert(!StaticUiGuardService.TryParseRgbColorRef("10 20", out _), "Missing channel must fail");
+    }
+
+    private static void TestDisplayDiscoveryClonedTargetSelection()
+    {
+        var extProjector = new DisplayDiscoveryService.CcdTargetMetadata("EPSON PJ", @"\\?\DISPLAY#SEC1234", 0x4C2D, 0x1234, 5, 0, 60);
+        var oledPanel = new DisplayDiscoveryService.CcdTargetMetadata("ATNA56YX03", @"\\?\DISPLAY#SDC4161", 0x834C, 0x4161, 11, 0, 120);
+        var chosenOled = DisplayDiscoveryService.SelectPrimaryTarget([extProjector, oledPanel]);
+        Assert(chosenOled.FriendlyName == "ATNA56YX03", "Cloned OLED target must win over external projector");
+
+        var extMonitor = new DisplayDiscoveryService.CcdTargetMetadata("DELL U2723QE", @"\\?\DISPLAY#DEL42A0", 0xAC10, 0x42A0, 10, 0, 60);
+        var internalLcd = new DisplayDiscoveryService.CcdTargetMetadata("B156HAN02", @"\\?\DISPLAY#AUO21ED", 0xAF06, 0x21ED, 11, 0, 60);
+        var chosenInternal = DisplayDiscoveryService.SelectPrimaryTarget([extMonitor, internalLcd]);
+        Assert(chosenInternal.FriendlyName == "B156HAN02", "Internal panel must win over external when neither is OLED");
+    }
+
+    private static void TestBrightnessServiceRefreshUndimmed()
+    {
+        int wmiValue = 75;
+        uint ddcCurrent = 60;
+        var service = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () => wmiValue,
+            SetWmiBrightness: _ => true,
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = 0;
+                current = ddcCurrent;
+                max = 100;
+                return true;
+            },
+            SetDdcBrightness: (_, _) => true));
+
+        var internalDisp = CreateInternalDisplay("INT-R");
+        var externalDisp = CreateExternalDisplay("EXT-R");
+        service.DimDisplayAsync(internalDisp, 15).GetAwaiter().GetResult();
+        Assert(internalDisp.CurrentHardwareBrightness == 15, "Internal display should be dimmed to 15");
+
+        wmiValue = 90;
+        ddcCurrent = 42;
+        service.RefreshUndimmedBrightnessAsync([internalDisp, externalDisp]).GetAwaiter().GetResult();
+
+        Assert(internalDisp.CurrentHardwareBrightness == 15, "Dimmed display brightness must not be overwritten by background refresh");
+        Assert(externalDisp.CurrentHardwareBrightness == 42, "Undimmed external display must reflect updated brightness");
+    }
+
+    private static void TestOrchestratorPausePrecedence()
+    {
+        var display = CreateInternalDisplay();
+        var fg = new ForegroundWindowInfo(1, display.MonitorHandle, 123, "obs64", "Qt", false, default);
+        var audio = new List<ActiveAudioSession> { new(456, "vlc", 0.5f, [display.MonitorHandle]) };
+        int probeCount = 0;
+        (bool, string) Probe()
+        {
+            probeCount++;
+            return (true, "game");
+        }
+
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(true, true, false, true, false, true, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.MaintenanceActive, "MaintenanceActive must have highest precedence");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, true, false, true, false, true, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.SessionLocked, "SessionLocked precedence");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, false, true, false, true, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.GlobalDisabled, "GlobalDisabled precedence");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, true, false, true, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.ManualPause, "ManualPause precedence");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, false, false, true, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.GameMode, "GameMode precedence");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, false, false, false, display, fg, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.WhitelistedProcess, "WhitelistedProcess precedence");
+        Assert(probeCount == 0, "Fullscreen probe must be short-circuited by higher-precedence pause reasons");
+
+        var fgOther = new ForegroundWindowInfo(1, display.MonitorHandle, 123, "notepad", "Notepad", false, default);
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, false, false, false, display, fgOther, ["obs64"], true, Probe, true, audio, true).Reason == PauseReason.FullscreenApp, "FullscreenApp precedence over MediaOrCall");
+        Assert(probeCount == 1, "Fullscreen probe should execute when no higher pause applies");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, false, false, false, display, fgOther, ["obs64"], false, Probe, true, audio, false).Reason == PauseReason.MediaOrCall, "MediaOrCall via audio session");
+        Assert(ProtectionOrchestrator.EvaluatePauseReasonCore(false, false, true, false, false, false, display, fgOther, ["obs64"], false, Probe, false, audio, false).Reason == PauseReason.None, "None when no pause applies");
+    }
+
+    private static void TestOrchestratorHardwareDimSequencing()
+    {
+        var setCalls = new List<int>();
+        var service = new BrightnessService(new BrightnessService.BrightnessBackend(
+            GetWmiBrightness: () => 80,
+            SetWmiBrightness: level =>
+            {
+                lock (setCalls) setCalls.Add(level);
+                return true;
+            },
+            GetDdcBrightness: (nint _, out uint min, out uint current, out uint max) =>
+            {
+                min = current = max = 0;
+                return false;
+            },
+            SetDdcBrightness: (_, _) => false));
+
+        var controller = new HardwareDimController(service);
+        var display = CreateInternalDisplay("INT-SEQ");
+        var profile = new PowerProfileSettings { HardwareBacklightDimEnabled = true, HardwareBacklightDimPercent = 15 };
+
+        Assert(controller.Update(display, profile, IdleStage.Active, suppressDim: false) is null, "Active without prior dim must not issue task");
+        (controller.Update(display, profile, IdleStage.Dimmed, suppressDim: false) ?? Task.CompletedTask).GetAwaiter().GetResult();
+        Assert(controller.Update(display, profile, IdleStage.Dimmed, suppressDim: false) is null, "Duplicate Dimmed tick must not re-dim");
+        profile.HardwareBacklightDimPercent = 25;
+        (controller.Update(display, profile, IdleStage.Dimmed, suppressDim: false) ?? Task.CompletedTask).GetAwaiter().GetResult();
+        (controller.Update(display, profile, IdleStage.Blackout, suppressDim: false) ?? Task.CompletedTask).GetAwaiter().GetResult();
+        (controller.Update(display, profile, IdleStage.Blackout, suppressDim: true) ?? Task.CompletedTask).GetAwaiter().GetResult(); // session lock restores
+        controller.RestoreAll();
+
+        Assert(setCalls.SequenceEqual([15, 25, 0, 80]), $"Unexpected hardware dim sequence: [{string.Join(", ", setCalls)}]");
+        Assert(display.CurrentHardwareBrightness == 80, "Expected final brightness 80 after lock restore");
+    }
+
+    private static void TestOrchestratorRestCycleAndDisplayOff()
+    {
+        var settings = AppSettings.CreateDefault();
+        settings.RestReminderEnabled = true;
+        settings.RestReminderHours = 1.0;
+        settings.RestAutoResetMinutes = 10;
+
+        var record = new DisplayUsageRecord { HardwareId = "TEST-REST", DisplayName = "OLED" };
+        var state = new DisplayRuntimeState { HardwareId = "TEST-REST" };
+        DateTime nowUtc = new(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        DateTime nowLocal = new(2026, 12, 20, 18, 0, 0, DateTimeKind.Local);
+
+        bool notify = ProtectionOrchestrator.ApplyUsageAndRestStep(record, state, isResting: false, deltaSeconds: 3600, nominalBrightness: 100, settings, nowUtc, nowLocal, out bool reset);
+        Assert(notify && !reset && state.RestReminderDue, "60 active min at 100% must trigger 1h rest reminder");
+        AssertApprox(record.CurrentCycleActiveMinutes, 60.0, 1e-6, "Active cycle minutes accumulated");
+
+        // Display off (isResting = true) must stop accumulating wear and count continuous rest.
+        bool notifyWhileOff = ProtectionOrchestrator.ApplyUsageAndRestStep(record, state, isResting: true, deltaSeconds: 300, nominalBrightness: 100, settings, nowUtc.AddMinutes(5), nowLocal.AddMinutes(5), out bool resetMid);
+        Assert(!notifyWhileOff && !resetMid, "5 min rest must not reset 10m cycle");
+        AssertApprox(record.CurrentCycleActiveMinutes, 60.0, 1e-6, "Wear must not accumulate while resting/display off");
+
+        ProtectionOrchestrator.ApplyUsageAndRestStep(record, state, isResting: true, deltaSeconds: 300, nominalBrightness: 100, settings, nowUtc.AddMinutes(10), nowLocal.AddMinutes(10), out bool resetDone);
+        Assert(resetDone && !state.RestReminderDue && record.CurrentCycleActiveMinutes == 0, "10 min rest must auto-reset cycle");
+
+        Assert(!ProtectionOrchestrator.ShouldResetCycleAfterSleep(9.9, 10), "9.9m sleep must not reset 10m cycle");
+        Assert(ProtectionOrchestrator.ShouldResetCycleAfterSleep(10.0, 10), "10.0m sleep must reset 10m cycle");
+        Assert(!ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Dimmed, PauseReason.None, 30, 10), "Dimmed display must not pixel-shift");
+        Assert(!ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.FullscreenApp, 30, 10), "Paused display must not pixel-shift");
+        Assert(!ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.None, 5, 10), "Recently active display must not pixel-shift");
+        Assert(ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.None, 10, 10), "Idle Active unpaused display must pixel-shift");
     }
 
     private static void SmokeTestDisplays()

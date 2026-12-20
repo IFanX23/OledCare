@@ -10,6 +10,9 @@ public partial class FocusDimWindow : Window
     private nint _hwnd;
     private bool _excludeFromCapture = true;
     private bool _isClosing;
+    private RectInt? _lastAppliedBounds;
+    private nint? _lastInsertAfter;
+    private double _lastAppliedOpacity = -1;
 
     public FocusDimWindow()
     {
@@ -31,7 +34,8 @@ public partial class FocusDimWindow : Window
         double targetOpacity,
         bool excludeFromCapture)
     {
-        if (!IsVisible)
+        bool wasHidden = !IsVisible;
+        if (wasHidden)
         {
             Show();
         }
@@ -50,7 +54,12 @@ public partial class FocusDimWindow : Window
         }
 
         _excludeFromCapture = excludeFromCapture;
-        DimBackdrop.Opacity = Math.Clamp(targetOpacity, 0.10, 0.90);
+        double clamped = Math.Clamp(targetOpacity, 0.10, 0.90);
+        if (Math.Abs(clamped - _lastAppliedOpacity) > 0.001 || wasHidden)
+        {
+            _lastAppliedOpacity = clamped;
+            DimBackdrop.Opacity = clamped;
+        }
 
         // Strictly non-topmost: place immediately behind activeHwnd when it is a standard window on this monitor,
         // otherwise place at HWND_TOP of the non-topmost band (still beneath taskbar & topmost overlays).
@@ -58,19 +67,27 @@ public partial class FocusDimWindow : Window
             ? activeHwnd
             : NativeMethods.HWND_TOP;
 
-        NativeMethods.SetWindowPos(
-            _hwnd,
-            insertAfter,
-            bounds.Left,
-            bounds.Top,
-            bounds.Width,
-            bounds.Height,
-            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+        if (wasHidden || _lastAppliedBounds != bounds || _lastInsertAfter != insertAfter)
+        {
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                insertAfter,
+                bounds.Left,
+                bounds.Top,
+                bounds.Width,
+                bounds.Height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            _lastAppliedBounds = bounds;
+            _lastInsertAfter = insertAfter;
+        }
     }
 
     public void HideOverlay()
     {
         DimBackdrop.Opacity = 0;
+        _lastAppliedBounds = null;
+        _lastInsertAfter = null;
+        _lastAppliedOpacity = -1;
         if (IsVisible)
         {
             Hide();
