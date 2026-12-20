@@ -555,22 +555,25 @@ internal static class NativeMethods
         uint dwPhysicalMonitorArraySize,
         [In] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
 
-    public static void ApplyDarkTitleBar(nint hwnd)
+    public static void ApplyDarkTitleBar(nint hwnd) =>
+        ApplyTitleBarTheme(hwnd, isDark: true, r: 0, g: 0, b: 0);
+
+    public static void ApplyTitleBarTheme(nint hwnd, bool isDark, byte r, byte g, byte b)
     {
         if (hwnd == 0)
         {
             return;
         }
 
-        int dark = 1;
+        int dark = isDark ? 1 : 0;
         int hr = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
         if (hr != 0)
         {
             DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref dark, sizeof(int));
         }
 
-        int pureBlackColorRef = 0x00000000;
-        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref pureBlackColorRef, sizeof(int));
+        int captionColorRef = (b << 16) | (g << 8) | r;
+        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColorRef, sizeof(int));
     }
 
     public static string OutputTechnologyName(uint outputTech) => outputTech switch

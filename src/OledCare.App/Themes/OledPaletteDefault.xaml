@@ -1,0 +1,136 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Default OLED Emerald palette (swapped at runtime by ThemeManager) -->
+    <!-- Core surfaces, borders, text -->
+    <Color x:Key="OledBgColor">#000000</Color>
+    <Color x:Key="OledSidebarColor">#060608</Color>
+    <Color x:Key="OledCardColor">#0B0B0E</Color>
+    <Color x:Key="OledChipBgColor">#0E0E13</Color>
+    <Color x:Key="OledSurfaceHoverColor">#141419</Color>
+    <Color x:Key="OledButtonHoverBgColor">#1F1F27</Color>
+    <Color x:Key="OledButtonHoverBorderColor">#3D3D4A</Color>
+    <Color x:Key="OledButtonPressedBgColor">#0F0F13</Color>
+    <Color x:Key="OledBorderColor">#1D1D25</Color>
+    <Color x:Key="OledBorderBrightColor">#2B2B36</Color>
+    <Color x:Key="OledTextPrimaryColor">#E4E4E7</Color>
+    <Color x:Key="OledTextSecondaryColor">#8E8E98</Color>
+    <Color x:Key="OledTextMutedColor">#5B5B66</Color>
+
+    <!-- Accent -->
+    <Color x:Key="OledAccentColor">#10B981</Color>
+    <Color x:Key="OledAccentDimColor">#0B2A20</Color>
+    <Color x:Key="OledAccentSoftTextColor">#6EE7B7</Color>
+    <Color x:Key="OledAccentButtonBgColor">#0E9F6E</Color>
+    <Color x:Key="OledAccentButtonHoverBgColor">#10B981</Color>
+    <Color x:Key="OledAccentButtonPressedBgColor">#059669</Color>
+    <Color x:Key="OledAccentForegroundColor">#03120D</Color>
+    <Color x:Key="OledAccentSurfaceBgColor">#0A120F</Color>
+    <Color x:Key="OledAccentSurfaceBorderColor">#19382C</Color>
+
+    <!-- Control chrome -->
+    <Color x:Key="OledNavHoverBgColor">#111116</Color>
+    <Color x:Key="OledNavActiveBgColor">#0C1914</Color>
+    <Color x:Key="OledToggleOffBgColor">#1B1B22</Color>
+    <Color x:Key="OledToggleOffBorderColor">#2D2D38</Color>
+    <Color x:Key="OledToggleOffThumbColor">#8E8E98</Color>
+    <Color x:Key="OledInputBgColor">#09090C</Color>
+    <Color x:Key="OledPopupBgColor">#0E0E13</Color>
+    <Color x:Key="OledComboHoverBgColor">#1A2621</Color>
+    <Color x:Key="OledComboSelectedBgColor">#0E2E22</Color>
+    <Color x:Key="OledListBgColor">#070709</Color>
+    <Color x:Key="OledSliderTrackColor">#1E1E26</Color>
+    <Color x:Key="OledSliderThumbFillColor">#E4E4E7</Color>
+    <Color x:Key="OledScrollThumbColor">#2A2A34</Color>
+
+    <!-- Semantic Warning -->
+    <Color x:Key="OledWarningColor">#F59E0B</Color>
+    <Color x:Key="OledWarningBgColor">#1F1606</Color>
+    <Color x:Key="OledWarningBorderColor">#92400E</Color>
+    <Color x:Key="OledWarningTextColor">#FCD34D</Color>
+    <Color x:Key="OledWarningSubtextColor">#FDE68A</Color>
+    <Color x:Key="OledWarningButtonBgColor">#2A1E06</Color>
+    <Color x:Key="OledWarningButtonBorderColor">#B45309</Color>
+    <Color x:Key="OledWarningButtonFgColor">#FCD34D</Color>
+    <Color x:Key="OledWarningButtonHoverBgColor">#3A2908</Color>
+
+    <!-- Semantic Danger -->
+    <Color x:Key="OledDangerColor">#EF4444</Color>
+    <Color x:Key="OledDangerBgColor">#220B0B</Color>
+    <Color x:Key="OledDangerButtonBgColor">#2A0B0B</Color>
+    <Color x:Key="OledDangerButtonBorderColor">#991B1B</Color>
+    <Color x:Key="OledDangerButtonFgColor">#FCA5A5</Color>
+    <Color x:Key="OledDangerButtonHoverBgColor">#3C1010</Color>
+
+    <!-- Display status pills -->
+    <Color x:Key="OledPillNeutralBgColor">#1A1A22</Color>
+    <Color x:Key="OledPillNeutralFgColor">#8E8E98</Color>
+    <Color x:Key="OledPillInfoBgColor">#161B26</Color>
+    <Color x:Key="OledPillInfoFgColor">#93C5FD</Color>
+    <Color x:Key="OledPillHighlightBgColor">#1F2612</Color>
+    <Color x:Key="OledPillHighlightFgColor">#BEF264</Color>
+
+    <!-- Brushes -->
+    <SolidColorBrush x:Key="OledBgBrush" Color="{StaticResource OledBgColor}" />
+    <SolidColorBrush x:Key="OledSidebarBrush" Color="{StaticResource OledSidebarColor}" />
+    <SolidColorBrush x:Key="OledCardBrush" Color="{StaticResource OledCardColor}" />
+    <SolidColorBrush x:Key="OledChipBgBrush" Color="{StaticResource OledChipBgColor}" />
+    <SolidColorBrush x:Key="OledSurfaceHoverBrush" Color="{StaticResource OledSurfaceHoverColor}" />
+    <SolidColorBrush x:Key="OledButtonHoverBgBrush" Color="{StaticResource OledButtonHoverBgColor}" />
+    <SolidColorBrush x:Key="OledButtonHoverBorderBrush" Color="{StaticResource OledButtonHoverBorderColor}" />
+    <SolidColorBrush x:Key="OledButtonPressedBgBrush" Color="{StaticResource OledButtonPressedBgColor}" />
+    <SolidColorBrush x:Key="OledBorderBrush" Color="{StaticResource OledBorderColor}" />
+    <SolidColorBrush x:Key="OledBorderBrightBrush" Color="{StaticResource OledBorderBrightColor}" />
+    <SolidColorBrush x:Key="OledTextPrimaryBrush" Color="{StaticResource OledTextPrimaryColor}" />
+    <SolidColorBrush x:Key="OledTextSecondaryBrush" Color="{StaticResource OledTextSecondaryColor}" />
+    <SolidColorBrush x:Key="OledTextMutedBrush" Color="{StaticResource OledTextMutedColor}" />
+
+    <SolidColorBrush x:Key="OledAccentBrush" Color="{StaticResource OledAccentColor}" />
+    <SolidColorBrush x:Key="OledAccentDimBrush" Color="{StaticResource OledAccentDimColor}" />
+    <SolidColorBrush x:Key="OledAccentSoftTextBrush" Color="{StaticResource OledAccentSoftTextColor}" />
+    <SolidColorBrush x:Key="OledAccentButtonBgBrush" Color="{StaticResource OledAccentButtonBgColor}" />
+    <SolidColorBrush x:Key="OledAccentButtonHoverBgBrush" Color="{StaticResource OledAccentButtonHoverBgColor}" />
+    <SolidColorBrush x:Key="OledAccentButtonPressedBgBrush" Color="{StaticResource OledAccentButtonPressedBgColor}" />
+    <SolidColorBrush x:Key="OledAccentForegroundBrush" Color="{StaticResource OledAccentForegroundColor}" />
+    <SolidColorBrush x:Key="OledAccentSurfaceBgBrush" Color="{StaticResource OledAccentSurfaceBgColor}" />
+    <SolidColorBrush x:Key="OledAccentSurfaceBorderBrush" Color="{StaticResource OledAccentSurfaceBorderColor}" />
+
+    <SolidColorBrush x:Key="OledNavHoverBgBrush" Color="{StaticResource OledNavHoverBgColor}" />
+    <SolidColorBrush x:Key="OledNavActiveBgBrush" Color="{StaticResource OledNavActiveBgColor}" />
+    <SolidColorBrush x:Key="OledToggleOffBgBrush" Color="{StaticResource OledToggleOffBgColor}" />
+    <SolidColorBrush x:Key="OledToggleOffBorderBrush" Color="{StaticResource OledToggleOffBorderColor}" />
+    <SolidColorBrush x:Key="OledToggleOffThumbBrush" Color="{StaticResource OledToggleOffThumbColor}" />
+    <SolidColorBrush x:Key="OledInputBgBrush" Color="{StaticResource OledInputBgColor}" />
+    <SolidColorBrush x:Key="OledPopupBgBrush" Color="{StaticResource OledPopupBgColor}" />
+    <SolidColorBrush x:Key="OledComboHoverBgBrush" Color="{StaticResource OledComboHoverBgColor}" />
+    <SolidColorBrush x:Key="OledComboSelectedBgBrush" Color="{StaticResource OledComboSelectedBgColor}" />
+    <SolidColorBrush x:Key="OledListBgBrush" Color="{StaticResource OledListBgColor}" />
+    <SolidColorBrush x:Key="OledSliderTrackBrush" Color="{StaticResource OledSliderTrackColor}" />
+    <SolidColorBrush x:Key="OledSliderThumbFillBrush" Color="{StaticResource OledSliderThumbFillColor}" />
+    <SolidColorBrush x:Key="OledScrollThumbBrush" Color="{StaticResource OledScrollThumbColor}" />
+
+    <SolidColorBrush x:Key="OledWarningBrush" Color="{StaticResource OledWarningColor}" />
+    <SolidColorBrush x:Key="OledWarningBgBrush" Color="{StaticResource OledWarningBgColor}" />
+    <SolidColorBrush x:Key="OledWarningBorderBrush" Color="{StaticResource OledWarningBorderColor}" />
+    <SolidColorBrush x:Key="OledWarningTextBrush" Color="{StaticResource OledWarningTextColor}" />
+    <SolidColorBrush x:Key="OledWarningSubtextBrush" Color="{StaticResource OledWarningSubtextColor}" />
+    <SolidColorBrush x:Key="OledWarningButtonBgBrush" Color="{StaticResource OledWarningButtonBgColor}" />
+    <SolidColorBrush x:Key="OledWarningButtonBorderBrush" Color="{StaticResource OledWarningButtonBorderColor}" />
+    <SolidColorBrush x:Key="OledWarningButtonFgBrush" Color="{StaticResource OledWarningButtonFgColor}" />
+    <SolidColorBrush x:Key="OledWarningButtonHoverBgBrush" Color="{StaticResource OledWarningButtonHoverBgColor}" />
+
+    <SolidColorBrush x:Key="OledDangerBrush" Color="{StaticResource OledDangerColor}" />
+    <SolidColorBrush x:Key="OledDangerBgBrush" Color="{StaticResource OledDangerBgColor}" />
+    <SolidColorBrush x:Key="OledDangerButtonBgBrush" Color="{StaticResource OledDangerButtonBgColor}" />
+    <SolidColorBrush x:Key="OledDangerButtonBorderBrush" Color="{StaticResource OledDangerButtonBorderColor}" />
+    <SolidColorBrush x:Key="OledDangerButtonFgBrush" Color="{StaticResource OledDangerButtonFgColor}" />
+    <SolidColorBrush x:Key="OledDangerButtonHoverBgBrush" Color="{StaticResource OledDangerButtonHoverBgColor}" />
+
+    <SolidColorBrush x:Key="OledPillNeutralBgBrush" Color="{StaticResource OledPillNeutralBgColor}" />
+    <SolidColorBrush x:Key="OledPillNeutralFgBrush" Color="{StaticResource OledPillNeutralFgColor}" />
+    <SolidColorBrush x:Key="OledPillInfoBgBrush" Color="{StaticResource OledPillInfoBgColor}" />
+    <SolidColorBrush x:Key="OledPillInfoFgBrush" Color="{StaticResource OledPillInfoFgColor}" />
+    <SolidColorBrush x:Key="OledPillHighlightBgBrush" Color="{StaticResource OledPillHighlightBgColor}" />
+    <SolidColorBrush x:Key="OledPillHighlightFgBrush" Color="{StaticResource OledPillHighlightFgColor}" />
+
+</ResourceDictionary>

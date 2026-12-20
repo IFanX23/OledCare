@@ -117,6 +117,7 @@ public partial class App : Application
 
             _trayIconService = new TrayIconService();
             WireTrayEvents();
+            ApplyColorTheme(_orchestrator.Settings.ColorTheme);
 
             _orchestrator.NotificationRequested += (title, message) =>
             {
@@ -170,6 +171,13 @@ public partial class App : Application
                 MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    public void ApplyColorTheme(OledCare.Core.Models.AppColorTheme theme)
+    {
+        AppThemePalette palette = ThemeManager.ApplyTheme(this, theme);
+        _trayIconService?.ApplyTheme(palette);
+        _mainWindow?.ApplyTitleBarTheme(palette);
     }
 
     public void ShowDashboard()

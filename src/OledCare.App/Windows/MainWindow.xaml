@@ -7,9 +7,9 @@
         MinWidth="900"
         MinHeight="600"
         WindowStartupLocation="CenterScreen"
-        Background="#000000"
-        Foreground="{StaticResource OledTextPrimaryBrush}">
-    <Grid Background="#000000">
+        Background="{DynamicResource OledBgBrush}"
+        Foreground="{DynamicResource OledTextPrimaryBrush}">
+    <Grid Background="{DynamicResource OledBgBrush}">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="228" />
             <ColumnDefinition Width="*" />
@@ -17,37 +17,37 @@
 
         <!-- Sidebar -->
         <Border Grid.Column="0"
-                Background="{StaticResource OledSidebarBrush}"
-                BorderBrush="{StaticResource OledBorderBrush}"
+                Background="{DynamicResource OledSidebarBrush}"
+                BorderBrush="{DynamicResource OledBorderBrush}"
                 BorderThickness="0,0,1,0"
                 Padding="14,18">
             <DockPanel LastChildFill="True">
                 <!-- Brand -->
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,22">
                     <Grid Width="30" Height="30" Margin="0,0,10,0">
-                        <Ellipse Fill="#060608" Stroke="#10B981" StrokeThickness="2.5" />
-                        <Ellipse Width="8" Height="8" Fill="#10B981" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Ellipse Fill="{DynamicResource OledSidebarBrush}" Stroke="{DynamicResource OledAccentBrush}" StrokeThickness="2.5" />
+                        <Ellipse Width="8" Height="8" Fill="{DynamicResource OledAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="OledCare" FontSize="16" FontWeight="SemiBold" Foreground="#E4E4E7" />
-                        <TextBlock Text="Preventive OLED Suite" FontSize="10.5" Foreground="{StaticResource OledTextMutedBrush}" />
+                        <TextBlock Text="OledCare" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource OledTextPrimaryBrush}" />
+                        <TextBlock Text="Preventive OLED Suite" FontSize="10.5" Foreground="{DynamicResource OledTextMutedBrush}" />
                     </StackPanel>
                 </StackPanel>
 
                 <!-- Bottom Emergency Hotkey Chip -->
                 <Border DockPanel.Dock="Bottom"
-                        Background="#0E0E13"
-                        BorderBrush="{StaticResource OledBorderBrush}"
+                        Background="{DynamicResource OledChipBgBrush}"
+                        BorderBrush="{DynamicResource OledBorderBrush}"
                         BorderThickness="1"
                         CornerRadius="8"
                         Padding="10"
                         Margin="0,12,0,0">
                     <StackPanel>
-                        <TextBlock Text="Emergency Reset" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                        <TextBlock Text="Emergency Reset" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                         <TextBlock Text="Ctrl + Alt + Shift + O"
                                    FontFamily="Consolas"
                                    FontSize="11"
-                                   Foreground="{StaticResource OledAccentBrush}"
+                                   Foreground="{DynamicResource OledAccentBrush}"
                                    Margin="0,3,0,0" />
                     </StackPanel>
                 </Border>
@@ -67,7 +67,7 @@
         </Border>
 
         <!-- Main Content Area -->
-        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#000000">
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource OledBgBrush}">
             <Grid Margin="28,24,28,28" MaxWidth="920" HorizontalAlignment="Stretch">
 
                 <!-- 1. DASHBOARD -->
@@ -82,8 +82,8 @@
                             <TextBlock Text="Live per-display OLED protection status, quick controls, and recent activity." Style="{StaticResource PageSubtitleStyle}" Margin="0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border x:Name="PowerBadgeBorder" Background="#0D1914" BorderBrush="#1A3B2E" BorderThickness="1" CornerRadius="14" Padding="12,5" Margin="0,0,10,0">
-                                <TextBlock x:Name="PowerBadgeText" Text="AC Power" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource OledAccentBrush}" />
+                            <Border x:Name="PowerBadgeBorder" Background="{DynamicResource OledAccentSurfaceBgBrush}" BorderBrush="{DynamicResource OledAccentSurfaceBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="12,5" Margin="0,0,10,0">
+                                <TextBlock x:Name="PowerBadgeText" Text="AC Power" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource OledAccentBrush}" />
                             </Border>
                             <CheckBox x:Name="MasterProtectionToggle" Style="{StaticResource ToggleSwitchCheckBoxStyle}" Content="Protection" Checked="OnMasterToggleChanged" Unchecked="OnMasterToggleChanged" />
                         </StackPanel>
@@ -98,7 +98,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                    <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{StaticResource OledAccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                    <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{DynamicResource OledAccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                     <TextBlock x:Name="StatusHeadlineText" Text="Protection Active" FontSize="17" FontWeight="SemiBold" />
                                 </StackPanel>
                                 <TextBlock x:Name="StatusDetailText" Text="Monitoring displays independently." Style="{StaticResource MutedTextStyle}" />
@@ -156,7 +156,7 @@
                                     <ColumnDefinition Width="220" />
                                     <ColumnDefinition Width="240" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Blackout Screensaver Mode" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                <TextBlock Text="Blackout Screensaver Mode" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 <ComboBox x:Name="ScreensaverModeCombo" Grid.Column="1" Style="{StaticResource OledComboBoxStyle}" SelectionChanged="OnProtectionComboChanged">
                                     <ComboBoxItem Tag="PureBlack" Content="Pure #000000 Blackout" />
                                     <ComboBoxItem Tag="DriftingClock" Content="Minimal Drifting Clock" />
@@ -170,7 +170,7 @@
                                     <ColumnDefinition Width="240" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Mouse Jitter Deadzone" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                <TextBlock Text="Mouse Jitter Deadzone" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 <Slider x:Name="DeadzoneSlider" Grid.Column="1" Minimum="0" Maximum="24" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                 <TextBlock x:Name="DeadzoneValueText" Grid.Column="2" Text="6 px" Margin="12,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                             </Grid>
@@ -187,7 +187,7 @@
 
                         <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}">
                             <StackPanel>
-                                <TextBlock Text="AC Power Profile" Style="{StaticResource SectionHeaderStyle}" Foreground="{StaticResource OledAccentBrush}" />
+                                <TextBlock Text="AC Power Profile" Style="{StaticResource SectionHeaderStyle}" Foreground="{DynamicResource OledAccentBrush}" />
                                 <TextBlock Text="Dim Delay (seconds)" Style="{StaticResource MutedTextStyle}" Margin="0,4,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                                     <Slider x:Name="AcDimDelaySlider" Width="210" Minimum="0" Maximum="900" TickFrequency="15" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
@@ -199,7 +199,7 @@
                                     <Slider x:Name="AcBlackoutDelaySlider" Width="210" Minimum="0" Maximum="1800" TickFrequency="30" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                     <TextBlock x:Name="AcBlackoutDelayText" Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                                 </StackPanel>
-                                <TextBlock x:Name="AcDelayHintText" FontSize="11" Foreground="{StaticResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
+                                <TextBlock x:Name="AcDelayHintText" FontSize="11" Foreground="{DynamicResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
 
                                 <TextBlock Text="Dim Overlay Opacity" Style="{StaticResource MutedTextStyle}" Margin="0,0,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
@@ -217,7 +217,7 @@
 
                         <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
                             <StackPanel>
-                                <TextBlock Text="Battery Profile" Style="{StaticResource SectionHeaderStyle}" Foreground="#FBBF24" />
+                                <TextBlock Text="Battery Profile" Style="{StaticResource SectionHeaderStyle}" Foreground="{DynamicResource OledWarningBrush}" />
                                 <TextBlock Text="Dim Delay (seconds)" Style="{StaticResource MutedTextStyle}" Margin="0,4,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                                     <Slider x:Name="BatDimDelaySlider" Width="210" Minimum="0" Maximum="600" TickFrequency="15" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
@@ -229,7 +229,7 @@
                                     <Slider x:Name="BatBlackoutDelaySlider" Width="210" Minimum="0" Maximum="1200" TickFrequency="30" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                     <TextBlock x:Name="BatBlackoutDelayText" Margin="10,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                                 </StackPanel>
-                                <TextBlock x:Name="BatDelayHintText" FontSize="11" Foreground="{StaticResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
+                                <TextBlock x:Name="BatDelayHintText" FontSize="11" Foreground="{DynamicResource OledWarningBrush}" TextWrapping="Wrap" Margin="0,-4,0,10" Visibility="Collapsed" />
 
                                 <TextBlock Text="Dim Overlay Opacity" Style="{StaticResource MutedTextStyle}" Margin="0,0,0,2" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
@@ -253,7 +253,7 @@
                             <TextBlock Text="Places a non-topmost dim layer strictly behind the active window so background static apps dim while your active app, menus, and tooltips stay bright." Style="{StaticResource MutedTextStyle}" Margin="0,0,0,12" />
                             <CheckBox x:Name="FocusDimToggle" Style="{StaticResource ToggleSwitchCheckBoxStyle}" Content="Enable Active-Window Focus Dimming" Margin="0,0,0,12" Checked="OnProtectionSettingChanged" Unchecked="OnProtectionSettingChanged" />
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Background Opacity" Width="170" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                <TextBlock Text="Background Opacity" Width="170" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 <Slider x:Name="FocusDimOpacitySlider" Width="220" Minimum="20" Maximum="85" TickFrequency="5" IsSnapToTickEnabled="True" Style="{StaticResource OledSliderStyle}" ValueChanged="OnProtectionSliderChanged" />
                                 <TextBlock x:Name="FocusDimOpacityText" Margin="12,0,0,0" VerticalAlignment="Center" FontFamily="Consolas" />
                             </StackPanel>
@@ -261,12 +261,12 @@
                     </Border>
 
                     <!-- Experimental Pixel-Shift -->
-                    <Border Style="{StaticResource CardBorderStyle}" BorderBrush="#332F1E">
+                    <Border Style="{StaticResource CardBorderStyle}" BorderBrush="{DynamicResource OledWarningBorderBrush}">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="Experimental Software Pixel-Shift" Style="{StaticResource SectionHeaderStyle}" Margin="0" />
-                                <Border Background="#261C07" CornerRadius="4" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="OPT-IN · DEFAULT OFF" FontSize="10" FontWeight="SemiBold" Foreground="#FBBF24" />
+                                <Border Background="{DynamicResource OledWarningBgBrush}" CornerRadius="4" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="OPT-IN · DEFAULT OFF" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource OledWarningTextBrush}" />
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="Gently orbits eligible standard non-maximized windows within the monitor work area when briefly idle. Skips fullscreen, snapped, shell, OledCare, and whitelisted apps." Style="{StaticResource MutedTextStyle}" Margin="0,0,0,12" />
@@ -307,14 +307,14 @@
                     <TextBlock Text="Static-UI Guards" Style="{StaticResource PageTitleStyle}" />
                     <TextBlock Text="Reduce persistent high-contrast elements on OLED panels. Your original Windows settings are snapshotted once on first change so you can restore them anytime." Style="{StaticResource PageSubtitleStyle}" />
 
-                    <Border Style="{StaticResource CardBorderStyle}" Background="#0A120F" BorderBrush="#19382C">
+                    <Border Style="{StaticResource CardBorderStyle}" Background="{DynamicResource OledAccentSurfaceBgBrush}" BorderBrush="{DynamicResource OledAccentSurfaceBorderBrush}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock x:Name="SnapshotStatusTitle" Text="Snapshot Ready" FontWeight="SemiBold" Foreground="{StaticResource OledAccentBrush}" />
+                                <TextBlock x:Name="SnapshotStatusTitle" Text="Snapshot Ready" FontWeight="SemiBold" Foreground="{DynamicResource OledAccentBrush}" />
                                 <TextBlock x:Name="SnapshotStatusText" Text="No changes made yet. A backup snapshot will be captured before your first toggle." Style="{StaticResource MutedTextStyle}" Margin="0,3,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -451,7 +451,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="Display:" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" Margin="0,0,10,0" />
+                                <TextBlock Text="Display:" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" Margin="0,0,10,0" />
                                 <ComboBox x:Name="UsageDisplayCombo" Width="280" Style="{StaticResource OledComboBoxStyle}" SelectionChanged="OnUsageDisplayChanged" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal">
@@ -474,7 +474,7 @@
                         <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Margin="0">
                             <StackPanel>
                                 <TextBlock Text="Current Cycle" Style="{StaticResource MutedTextStyle}" />
-                                <TextBlock x:Name="MetricCycleHours" Text="0.00 h" FontSize="24" FontWeight="SemiBold" Foreground="{StaticResource OledAccentBrush}" Margin="0,4,0,0" />
+                                <TextBlock x:Name="MetricCycleHours" Text="0.00 h" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource OledAccentBrush}" Margin="0,4,0,0" />
                                 <TextBlock x:Name="MetricCycleSubtitle" Text="Threshold: 4.0 h" Style="{StaticResource MutedTextStyle}" Margin="0,2,0,0" />
                             </StackPanel>
                         </Border>
@@ -488,7 +488,7 @@
                         <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Margin="0">
                             <StackPanel>
                                 <TextBlock Text="Effective Wear" Style="{StaticResource MutedTextStyle}" />
-                                <TextBlock x:Name="MetricTotalEffective" Text="0.00 h" FontSize="24" FontWeight="SemiBold" Foreground="#FBBF24" Margin="0,4,0,0" />
+                                <TextBlock x:Name="MetricTotalEffective" Text="0.00 h" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource OledWarningBrush}" Margin="0,4,0,0" />
                                 <TextBlock Text="Brightness-weighted (γ = 1.5)" Style="{StaticResource MutedTextStyle}" Margin="0,2,0,0" />
                             </StackPanel>
                         </Border>
@@ -500,10 +500,10 @@
                             <Grid Margin="0,0,0,12">
                                 <TextBlock Text="Last 7 Days (minutes)" Style="{StaticResource SectionHeaderStyle}" Margin="0" />
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                    <Rectangle Width="10" Height="10" Fill="#10B981" RadiusX="2" RadiusY="2" Margin="0,0,5,0" />
-                                    <TextBlock Text="Active" FontSize="11.5" Foreground="{StaticResource OledTextSecondaryBrush}" Margin="0,0,14,0" />
-                                    <Rectangle Width="10" Height="10" Fill="#F59E0B" RadiusX="2" RadiusY="2" Margin="0,0,5,0" />
-                                    <TextBlock Text="Effective Wear" FontSize="11.5" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                    <Rectangle Width="10" Height="10" Fill="{DynamicResource OledAccentBrush}" RadiusX="2" RadiusY="2" Margin="0,0,5,0" />
+                                    <TextBlock Text="Active" FontSize="11.5" Foreground="{DynamicResource OledTextSecondaryBrush}" Margin="0,0,14,0" />
+                                    <Rectangle Width="10" Height="10" Fill="{DynamicResource OledWarningBrush}" RadiusX="2" RadiusY="2" Margin="0,0,5,0" />
+                                    <TextBlock Text="Effective Wear" FontSize="11.5" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 </StackPanel>
                             </Grid>
                             <Grid x:Name="UsageChartGrid" Height="180" />
@@ -541,17 +541,17 @@
                     <TextBlock Text="Safe, manual, vendor-agnostic inspection and retention tools. OledCare never runs undocumented OEM ACPI commands." Style="{StaticResource PageSubtitleStyle}" />
 
                     <!-- Amber disclaimer banner -->
-                    <Border Style="{StaticResource CardBorderStyle}" Background="{StaticResource OledWarningBgBrush}" BorderBrush="#92400E">
+                    <Border Style="{StaticResource CardBorderStyle}" Background="{DynamicResource OledWarningBgBrush}" BorderBrush="{DynamicResource OledWarningBorderBrush}">
                         <StackPanel>
-                            <TextBlock Text="Non-Routine Software Sweep Notice" FontWeight="SemiBold" Foreground="#FCD34D" Margin="0,0,0,4" />
-                            <TextBlock Text="Software retention sweeps are NOT a replacement for your OLED panel's built-in hardware TCON pixel refresh. Running bright patterns unnecessarily accelerates cumulative wear — use only if you notice temporary image retention or a stuck pixel." Foreground="#FDE68A" FontSize="12" TextWrapping="Wrap" />
+                            <TextBlock Text="Non-Routine Software Sweep Notice" FontWeight="SemiBold" Foreground="{DynamicResource OledWarningTextBrush}" Margin="0,0,0,4" />
+                            <TextBlock Text="Software retention sweeps are NOT a replacement for your OLED panel's built-in hardware TCON pixel refresh. Running bright patterns unnecessarily accelerates cumulative wear — use only if you notice temporary image retention or a stuck pixel." Foreground="{DynamicResource OledWarningSubtextBrush}" FontSize="12" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
 
                     <!-- Target monitor selector -->
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Target Monitor:" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" Margin="0,0,12,0" />
+                            <TextBlock Text="Target Monitor:" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" Margin="0,0,12,0" />
                             <ComboBox x:Name="MaintenanceDisplayCombo" Width="340" Style="{StaticResource OledComboBoxStyle}" />
                         </StackPanel>
                     </Border>
@@ -565,7 +565,7 @@
                                     <ColumnDefinition Width="160" />
                                     <ColumnDefinition Width="260" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Pattern" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                <TextBlock Text="Pattern" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 <ComboBox x:Name="SweepPatternCombo" Grid.Column="1" Style="{StaticResource OledComboBoxStyle}">
                                     <ComboBoxItem Tag="ScrollingColorBars" Content="Soft Scrolling Color Bars" IsSelected="True" />
                                     <ComboBoxItem Tag="LowAplWipeBar" Content="Low-APL Moving Wipe Bar" />
@@ -577,7 +577,7 @@
                                     <ColumnDefinition Width="160" />
                                     <ColumnDefinition Width="260" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Duration" VerticalAlignment="Center" Foreground="{StaticResource OledTextSecondaryBrush}" />
+                                <TextBlock Text="Duration" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
                                 <ComboBox x:Name="SweepDurationCombo" Grid.Column="1" Style="{StaticResource OledComboBoxStyle}">
                                     <ComboBoxItem Tag="1" Content="1 minute (quick check)" />
                                     <ComboBoxItem Tag="3" Content="3 minutes" IsSelected="True" />
@@ -587,7 +587,7 @@
                             </Grid>
                             <CheckBox x:Name="SweepAcknowledgeCheck"
                                       Content="I understand this is a non-routine manual sweep and ESC aborts immediately."
-                                      Foreground="#FDE68A"
+                                      Foreground="{DynamicResource OledWarningSubtextBrush}"
                                       Margin="0,0,0,14"
                                       Checked="OnSweepAckChanged"
                                       Unchecked="OnSweepAckChanged" />
@@ -608,7 +608,15 @@
                 <!-- 8. SETTINGS -->
                 <StackPanel x:Name="PageSettings" Visibility="Collapsed">
                     <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
-                    <TextBlock Text="Configure startup behavior, tray behavior, screen-capture privacy, and application safety controls." Style="{StaticResource PageSubtitleStyle}" />
+                    <TextBlock Text="Configure appearance, colour themes, startup behavior, tray behavior, screen-capture privacy, and application safety controls." Style="{StaticResource PageSubtitleStyle}" />
+
+                    <Border Style="{StaticResource CardBorderStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Appearance &amp; Colour Theme" Style="{StaticResource SectionHeaderStyle}" />
+                            <TextBlock Text="Choose a true-black OLED palette, a soft-dark theme, or low-glare daylight. Blackout overlays always remain pure #000000." Style="{StaticResource MutedTextStyle}" Margin="0,0,0,12" />
+                            <UniformGrid x:Name="ThemePickerGrid" Columns="3" Margin="0,0,-8,-8" />
+                        </StackPanel>
+                    </Border>
 
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>
@@ -622,7 +630,7 @@
                         <StackPanel>
                             <TextBlock Text="Overlay Privacy &amp; Emergency Safety" Style="{StaticResource SectionHeaderStyle}" />
                             <CheckBox x:Name="ExcludeCaptureToggle" Style="{StaticResource ToggleSwitchCheckBoxStyle}" Content="Exclude dim/blackout overlays from screen captures &amp; screenshots" Margin="0,4,0,12" Checked="OnAppSettingChanged" Unchecked="OnAppSettingChanged" />
-                            <TextBlock x:Name="HotkeyStatusText" Text="Global Emergency Hotkey (Ctrl+Alt+Shift+O): Active" Foreground="{StaticResource OledAccentBrush}" FontWeight="Medium" />
+                            <TextBlock x:Name="HotkeyStatusText" Text="Global Emergency Hotkey (Ctrl+Alt+Shift+O): Active" Foreground="{DynamicResource OledAccentBrush}" FontWeight="Medium" />
                             <TextBlock Text="Always clears overlays, restores hardware brightness, stops maintenance sweeps, and restores shifted windows." Style="{StaticResource MutedTextStyle}" Margin="0,3,0,0" />
                         </StackPanel>
                     </Border>

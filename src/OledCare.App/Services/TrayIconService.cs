@@ -8,7 +8,7 @@ public sealed class TrayIconService : IDisposable
 {
     private readonly Forms.NotifyIcon _notifyIcon;
     private readonly Forms.ContextMenuStrip _menu;
-    private readonly Drawing.Icon _trayIcon;
+    private Drawing.Icon _trayIcon;
     private readonly Drawing.Font _boldMenuFont;
     private bool _disposed;
 
@@ -111,21 +111,47 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    private static Drawing.Icon CreateOledIcon()
+    public void ApplyTheme(AppThemePalette palette)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Drawing.Icon newIcon = CreateOledIcon(palette);
+        Drawing.Icon oldIcon = _trayIcon;
+        _trayIcon = newIcon;
+        _notifyIcon.Icon = newIcon;
+        oldIcon.Dispose();
+
+        _menu.BackColor = ToDrawingColor(palette.PopupBg);
+        _menu.ForeColor = ToDrawingColor(palette.TextPrimary);
+    }
+
+    private static Drawing.Icon CreateOledIcon(AppThemePalette? palette = null)
+    {
+        Drawing.Color bg = palette is null
+            ? Drawing.Color.FromArgb(255, 6, 6, 8)
+            : palette.IsDark
+                ? ToDrawingColor(palette.Sidebar)
+                : Drawing.Color.FromArgb(255, 20, 24, 31);
+        Drawing.Color accent = palette is null
+            ? Drawing.Color.FromArgb(255, 16, 185, 129)
+            : ToDrawingColor(palette.Accent);
+
         using var bmp = new Drawing.Bitmap(32, 32);
         using (var g = Drawing.Graphics.FromImage(bmp))
         {
             g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.Clear(Drawing.Color.Transparent);
 
-            using var bgBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 6, 6, 8));
+            using var bgBrush = new Drawing.SolidBrush(bg);
             g.FillEllipse(bgBrush, 1, 1, 30, 30);
 
-            using var ringPen = new Drawing.Pen(Drawing.Color.FromArgb(255, 16, 185, 129), 3.0f);
+            using var ringPen = new Drawing.Pen(accent, 3.0f);
             g.DrawEllipse(ringPen, 5, 5, 22, 22);
 
-            using var coreBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 16, 185, 129));
+            using var coreBrush = new Drawing.SolidBrush(accent);
             g.FillEllipse(coreBrush, 13, 13, 6, 6);
         }
 
@@ -134,6 +160,9 @@ public sealed class TrayIconService : IDisposable
         NativeMethods.DestroyIcon(hIcon);
         return icon;
     }
+
+    private static Drawing.Color ToDrawingColor(System.Windows.Media.Color c) =>
+        Drawing.Color.FromArgb(c.A, c.R, c.G, c.B);
 
     public void Dispose()
     {

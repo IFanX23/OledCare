@@ -34,23 +34,13 @@ public partial class MainWindow : Window
         public string LastEffectiveTooltip { get; set; } = string.Empty;
     }
 
-    private static readonly SolidColorBrush BrushBatteryAmber = FreezeBrush(251, 191, 36);
-    private static readonly SolidColorBrush BrushAcEmerald = FreezeBrush(16, 185, 129);
-    private static readonly SolidColorBrush BrushStageBlackout = FreezeBrush(16, 185, 129);
-    private static readonly SolidColorBrush BrushStagePaused = FreezeBrush(251, 191, 36);
-    private static readonly SolidColorBrush BrushStageNormal = FreezeBrush(228, 228, 231);
-    private static readonly SolidColorBrush BrushChartActive = FreezeBrush(16, 185, 129);
-    private static readonly SolidColorBrush BrushChartEffective = FreezeBrush(245, 158, 11);
-    private static readonly SolidColorBrush BrushPillOledBg = FreezeBrush(0x0D, 0x2A, 0x20);
-    private static readonly SolidColorBrush BrushPillOledFg = FreezeBrush(0x10, 0xB9, 0x81);
-    private static readonly SolidColorBrush BrushPillStdBg = FreezeBrush(0x1A, 0x1A, 0x22);
-    private static readonly SolidColorBrush BrushPillStdFg = FreezeBrush(0x8E, 0x8E, 0x98);
-    private static readonly SolidColorBrush BrushPillPrimaryBg = FreezeBrush(0x16, 0x1B, 0x26);
-    private static readonly SolidColorBrush BrushPillPrimaryFg = FreezeBrush(0x93, 0xC5, 0xFD);
-    private static readonly SolidColorBrush BrushPillInternalBg = FreezeBrush(0x12, 0x26, 0x1E);
-    private static readonly SolidColorBrush BrushPillInternalFg = FreezeBrush(0x6E, 0xE7, 0xB7);
-    private static readonly SolidColorBrush BrushPillLikelyBg = FreezeBrush(0x1F, 0x26, 0x12);
-    private static readonly SolidColorBrush BrushPillLikelyFg = FreezeBrush(0xBE, 0xF2, 0x64);
+    private sealed class ThemeCardView
+    {
+        public required AppColorTheme ThemeId { get; init; }
+        public required Button CardButton { get; init; }
+        public required FrameworkElement ActiveBadge { get; init; }
+    }
+
     private static readonly FontFamily ConsolasFont = new("Consolas");
 
     private readonly App _app;
@@ -64,6 +54,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, DashboardDisplayCardView> _dashboardCards =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UsageBarColumnView> _usageBarViews = [];
+    private readonly List<ThemeCardView> _themeCardViews = [];
 
     private int _lastRenderedLogCount = -1;
     private ActivityLogEntry? _lastRenderedTopLog;
@@ -98,13 +89,13 @@ public partial class MainWindow : Window
 
         SourceInitialized += (_, _) =>
         {
-            nint hwnd = new WindowInteropHelper(this).Handle;
-            NativeMethods.ApplyDarkTitleBar(hwnd);
+            ApplyTitleBarTheme(ThemeManager.GetPalette(_orchestrator.Settings.ColorTheme));
         };
 
         Closing += OnWindowClosing;
         _orchestrator.StateUpdated += OnOrchestratorStateUpdated;
 
+        BuildThemePickerCards();
         BindAllControls();
         RefreshDisplayCombos();
         RefreshDashboard();
@@ -112,6 +103,15 @@ public partial class MainWindow : Window
         RefreshStaticUiPage();
         RefreshRunningApps();
         _isUiReady = true;
+    }
+
+    public void ApplyTitleBarTheme(AppThemePalette palette)
+    {
+        nint hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            NativeMethods.ApplyTitleBarTheme(hwnd, palette.IsDark, palette.Bg.R, palette.Bg.G, palette.Bg.B);
+        }
     }
 
     private void RequestDebouncedSettingsSave()
@@ -291,7 +291,8 @@ public partial class MainWindow : Window
             HotkeyStatusText.Text = _app.IsHotkeyRegistered
                 ? "Global Emergency Hotkey (Ctrl+Alt+Shift+O): Active"
                 : "Global Emergency Hotkey (Ctrl+Alt+Shift+O): Unavailable (in use by another app)";
-            HotkeyStatusText.Foreground = (Brush)FindResource(_app.IsHotkeyRegistered ? "OledAccentBrush" : "OledWarningBrush");
+            HotkeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, _app.IsHotkeyRegistered ? "OledAccentBrush" : "OledWarningBrush");
+            UpdateThemeCardSelection();
         }
         finally
         {
@@ -308,14 +309,16 @@ public partial class MainWindow : Window
 
         var pwr = _orchestrator.PowerStatus;
         PowerBadgeText.Text = pwr.IsOnBattery ? $"Battery {pwr.BatteryPercent}%" : "AC Power";
-        PowerBadgeText.Foreground = pwr.IsOnBattery ? BrushBatteryAmber : BrushAcEmerald;
+        PowerBadgeBorder.SetResourceReference(Border.BackgroundProperty, pwr.IsOnBattery ? "OledWarningBgBrush" : "OledAccentSurfaceBgBrush");
+        PowerBadgeBorder.SetResourceReference(Border.BorderBrushProperty, pwr.IsOnBattery ? "OledWarningBorderBrush" : "OledAccentSurfaceBorderBrush");
+        PowerBadgeText.SetResourceReference(TextBlock.ForegroundProperty, pwr.IsOnBattery ? "OledWarningBrush" : "OledAccentBrush");
 
         int oledCount = _orchestrator.Displays.Count(_orchestrator.Settings.IsDisplayOled);
         if (!_orchestrator.Settings.ProtectionEnabled)
         {
             StatusHeadlineText.Text = "Protection Disabled";
             StatusDetailText.Text = "Toggle Protection on to resume idle dimming and blackout.";
-            StatusDot.Fill = (Brush)FindResource("OledDangerBrush");
+            StatusDot.SetResourceReference(Shape.FillProperty, "OledDangerBrush");
         }
         else if (_orchestrator.IsPausedManually)
         {
@@ -323,13 +326,13 @@ public partial class MainWindow : Window
             StatusDetailText.Text = _orchestrator.IsPausedUntilRestart
                 ? "Protection paused until OledCare restarts."
                 : $"Paused until {_orchestrator.ManualPauseUntilUtc?.ToLocalTime():HH:mm}.";
-            StatusDot.Fill = (Brush)FindResource("OledWarningBrush");
+            StatusDot.SetResourceReference(Shape.FillProperty, "OledWarningBrush");
         }
         else if (_orchestrator.Settings.GameModeEnabled)
         {
             StatusHeadlineText.Text = "Game Mode Active";
             StatusDetailText.Text = "All idle dimming and blackout overlays are temporarily paused.";
-            StatusDot.Fill = (Brush)FindResource("OledWarningBrush");
+            StatusDot.SetResourceReference(Shape.FillProperty, "OledWarningBrush");
         }
         else
         {
@@ -337,7 +340,7 @@ public partial class MainWindow : Window
             StatusDetailText.Text = oledCount > 0
                 ? $"Actively protecting {oledCount} of {_orchestrator.Displays.Count} display(s)."
                 : "Open Displays to toggle which monitor(s) should receive OLED protection.";
-            StatusDot.Fill = (Brush)FindResource(oledCount > 0 ? "OledAccentBrush" : "OledWarningBrush");
+            StatusDot.SetResourceReference(Shape.FillProperty, oledCount > 0 ? "OledAccentBrush" : "OledWarningBrush");
         }
 
         var displays = _orchestrator.Displays;
@@ -371,13 +374,13 @@ public partial class MainWindow : Window
 
                 var oledPill = CreatePill(
                     isOled ? "OLED" : "Standard",
-                    isOled ? BrushPillOledBg : BrushPillStdBg,
-                    isOled ? BrushPillOledFg : BrushPillStdFg);
+                    isOled ? "OledAccentDimBrush" : "OledPillNeutralBgBrush",
+                    isOled ? "OledAccentBrush" : "OledPillNeutralFgBrush");
                 titleRow.Children.Add(oledPill);
 
                 if (d.IsPrimary)
                 {
-                    titleRow.Children.Add(CreatePill("Primary", BrushPillPrimaryBg, BrushPillPrimaryFg));
+                    titleRow.Children.Add(CreatePill("Primary", "OledPillInfoBgBrush", "OledPillInfoFgBrush"));
                 }
                 left.Children.Add(titleRow);
 
@@ -430,20 +433,22 @@ public partial class MainWindow : Window
             var st = _orchestrator.GetRuntimeState(d.HardwareId);
             var usage = _orchestrator.UsageStats.GetOrCreate(d.HardwareId, d.DisplayTitle);
 
-            view.OledPill.Background = isOled ? BrushPillOledBg : BrushPillStdBg;
+            view.OledPill.SetResourceReference(Border.BackgroundProperty, isOled ? "OledAccentDimBrush" : "OledPillNeutralBgBrush");
             view.OledPillText.Text = isOled ? "OLED" : "Standard";
-            view.OledPillText.Foreground = isOled ? BrushPillOledFg : BrushPillStdFg;
+            view.OledPillText.SetResourceReference(TextBlock.ForegroundProperty, isOled ? "OledAccentBrush" : "OledPillNeutralFgBrush");
 
             view.StageText.Text = !isOled
                 ? "Unprotected"
                 : st.PauseReason != PauseReason.None
                     ? $"Paused ({st.PauseDetail})"
                     : $"{st.Stage} · Idle {st.IdleSeconds:0}s";
-            view.StageText.Foreground = st.Stage == IdleStage.Blackout
-                ? BrushStageBlackout
-                : st.PauseReason != PauseReason.None
-                    ? BrushStagePaused
-                    : BrushStageNormal;
+            view.StageText.SetResourceReference(
+                TextBlock.ForegroundProperty,
+                st.Stage == IdleStage.Blackout
+                    ? "OledAccentBrush"
+                    : st.PauseReason != PauseReason.None
+                        ? "OledWarningBrush"
+                        : "OledTextPrimaryBrush");
 
             view.CycleText.Text = $"Cycle: {usage.CurrentCycleActiveMinutes / 60.0:0.00}h" + (st.RestReminderDue ? " (Rest Due)" : "");
         }
@@ -463,21 +468,24 @@ public partial class MainWindow : Window
                 foreach (var entry in _orchestrator.RecentLog.Take(8))
                 {
                     var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                    row.Children.Add(new TextBlock
+                    var timeText = new TextBlock
                     {
                         Text = entry.TimestampLocal.ToString("HH:mm:ss"),
                         FontFamily = ConsolasFont,
                         FontSize = 11.5,
-                        Foreground = (Brush)FindResource("OledTextMutedBrush"),
                         Width = 72
-                    });
-                    row.Children.Add(new TextBlock
+                    };
+                    timeText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextMutedBrush");
+                    row.Children.Add(timeText);
+
+                    var msgText = new TextBlock
                     {
                         Text = entry.Message,
                         FontSize = 12,
-                        Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
                         TextTrimming = TextTrimming.CharacterEllipsis
-                    });
+                    };
+                    msgText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextSecondaryBrush");
+                    row.Children.Add(msgText);
                     ActivityLogPanel.Children.Add(row);
                 }
             }
@@ -499,8 +507,8 @@ public partial class MainWindow : Window
             var info = new StackPanel();
             var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
             titleRow.Children.Add(new TextBlock { Text = d.DisplayTitle, FontSize = 15, FontWeight = FontWeights.SemiBold });
-            if (d.IsInternal) titleRow.Children.Add(CreatePill("Internal Panel", BrushPillInternalBg, BrushPillInternalFg));
-            if (d.LikelyOled) titleRow.Children.Add(CreatePill("Likely OLED", BrushPillLikelyBg, BrushPillLikelyFg));
+            if (d.IsInternal) titleRow.Children.Add(CreatePill("Internal Panel", "OledAccentDimBrush", "OledAccentSoftTextBrush"));
+            if (d.LikelyOled) titleRow.Children.Add(CreatePill("Likely OLED", "OledPillHighlightBgBrush", "OledPillHighlightFgBrush"));
             info.Children.Add(titleRow);
 
             info.Children.Add(new TextBlock
@@ -509,14 +517,15 @@ public partial class MainWindow : Window
                 Style = (Style)FindResource("MutedTextStyle"),
                 Margin = new Thickness(0, 4, 0, 0)
             });
-            info.Children.Add(new TextBlock
+            var edidText = new TextBlock
             {
                 Text = $"EDID: {d.EdidManufacturer} / 0x{d.EdidProductCode:X4} · Bounds: {d.Bounds} · WorkArea: {d.WorkArea}",
-                FontFamily = new FontFamily("Consolas"),
+                FontFamily = ConsolasFont,
                 FontSize = 11.5,
-                Foreground = (Brush)FindResource("OledTextMutedBrush"),
                 Margin = new Thickness(0, 3, 0, 0)
-            });
+            };
+            edidText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextMutedBrush");
+            info.Children.Add(edidText);
 
             var oledToggle = new CheckBox
             {
@@ -548,12 +557,13 @@ public partial class MainWindow : Window
             var brightnessPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
             if (d.HardwareBrightnessSupported && d.CurrentHardwareBrightness.HasValue)
             {
-                brightnessPanel.Children.Add(new TextBlock
+                var brightnessText = new TextBlock
                 {
                     Text = $"Live Hardware Brightness: {d.CurrentHardwareBrightness.Value}%",
-                    Foreground = (Brush)FindResource("OledAccentBrush"),
                     FontWeight = FontWeights.Medium
-                });
+                };
+                brightnessText.SetResourceReference(TextBlock.ForegroundProperty, "OledAccentBrush");
+                brightnessPanel.Children.Add(brightnessText);
             }
             else
             {
@@ -561,10 +571,10 @@ public partial class MainWindow : Window
                 var label = new TextBlock
                 {
                     Text = $"Nominal Brightness (for wear estimate): {nominal}%",
-                    Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
                     VerticalAlignment = VerticalAlignment.Center,
                     Width = 280
                 };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "OledTextSecondaryBrush");
                 var slider = new Slider
                 {
                     Style = (Style)FindResource("OledSliderStyle"),
@@ -748,19 +758,19 @@ public partial class MainWindow : Window
                 var activeBar = new Rectangle
                 {
                     Width = 16,
-                    Fill = BrushChartActive,
                     RadiusX = 3,
                     RadiusY = 3,
                     Margin = new Thickness(0, 0, 4, 0)
                 };
+                activeBar.SetResourceReference(Shape.FillProperty, "OledAccentBrush");
 
                 var effectiveBar = new Rectangle
                 {
                     Width = 16,
-                    Fill = BrushChartEffective,
                     RadiusX = 3,
                     RadiusY = 3
                 };
+                effectiveBar.SetResourceReference(Shape.FillProperty, "OledWarningBrush");
 
                 barsPanel.Children.Add(activeBar);
                 barsPanel.Children.Add(effectiveBar);
@@ -768,10 +778,10 @@ public partial class MainWindow : Window
                 var label = new TextBlock
                 {
                     FontSize = 11,
-                    Foreground = (Brush)FindResource("OledTextSecondaryBrush"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Margin = new Thickness(0, 6, 0, 0)
                 };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "OledTextSecondaryBrush");
 
                 Grid.SetRow(barsPanel, 0);
                 Grid.SetRow(label, 1);
@@ -1148,6 +1158,7 @@ public partial class MainWindow : Window
         {
             _settingsSaveDebounceTimer.Stop();
             _orchestrator.ResetSettingsToDefault();
+            _app.ApplyColorTheme(_orchestrator.Settings.ColorTheme);
             if (_startupService.IsEnabled())
             {
                 var (ok, msg) = _startupService.SetEnabled(false);
@@ -1171,24 +1182,168 @@ public partial class MainWindow : Window
     }
 
     // Helpers
+    private void BuildThemePickerCards()
+    {
+        ThemePickerGrid.Children.Clear();
+        _themeCardViews.Clear();
+
+        Style cardButtonStyle = (Style)FindResource("ThemeCardButtonStyle");
+        foreach (var palette in ThemeManager.AllThemes)
+        {
+            // Fixed frozen brushes for this card's own preview swatch so every theme shows its true colours.
+            var bgBrush = CreateFrozenBrush(palette.Bg);
+            var cardBrush = CreateFrozenBrush(palette.Card);
+            var borderBrush = CreateFrozenBrush(palette.BorderBright);
+            var accentBrush = CreateFrozenBrush(palette.Accent);
+
+            var swatchGrid = new Grid
+            {
+                Width = 42,
+                Height = 28,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            swatchGrid.Children.Add(new Border
+            {
+                Background = bgBrush,
+                BorderBrush = borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5)
+            });
+            swatchGrid.Children.Add(new Border
+            {
+                Background = cardBrush,
+                CornerRadius = new CornerRadius(3),
+                Margin = new Thickness(5, 5, 16, 5)
+            });
+            swatchGrid.Children.Add(new Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = accentBrush,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0)
+            });
+
+            var nameText = new TextBlock
+            {
+                Text = palette.DisplayName,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            nameText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextPrimaryBrush");
+
+            var taglineText = new TextBlock
+            {
+                Text = palette.Tagline,
+                FontSize = 10.5,
+                Margin = new Thickness(0, 1, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            taglineText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextSecondaryBrush");
+
+            var activeDot = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 1, 6, 1),
+                VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(6, 0, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            activeDot.SetResourceReference(Border.BackgroundProperty, "OledAccentButtonBgBrush");
+            var activeText = new TextBlock
+            {
+                Text = "Active",
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold
+            };
+            activeText.SetResourceReference(TextBlock.ForegroundProperty, "OledAccentForegroundBrush");
+            activeDot.Child = activeText;
+
+            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            textStack.Children.Add(nameText);
+            textStack.Children.Add(taglineText);
+
+            var contentGrid = new Grid();
+            contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(swatchGrid, 0);
+            Grid.SetColumn(textStack, 1);
+            Grid.SetColumn(activeDot, 2);
+            contentGrid.Children.Add(swatchGrid);
+            contentGrid.Children.Add(textStack);
+            contentGrid.Children.Add(activeDot);
+
+            var selectedPalette = palette;
+            var btn = new Button
+            {
+                Style = cardButtonStyle,
+                Margin = new Thickness(0, 0, 8, 8),
+                Content = contentGrid,
+                ToolTip = $"{palette.DisplayName} — {palette.Tagline}"
+            };
+            btn.Click += (_, _) =>
+            {
+                if (_orchestrator.Settings.ColorTheme == selectedPalette.Id)
+                {
+                    return;
+                }
+
+                _orchestrator.Settings.ColorTheme = selectedPalette.Id;
+                _app.ApplyColorTheme(selectedPalette.Id);
+                _orchestrator.SaveSettings();
+                UpdateThemeCardSelection();
+                _orchestrator.AddLog($"Colour theme changed to {selectedPalette.DisplayName}.");
+            };
+
+            ThemePickerGrid.Children.Add(btn);
+            _themeCardViews.Add(new ThemeCardView
+            {
+                ThemeId = palette.Id,
+                CardButton = btn,
+                ActiveBadge = activeDot
+            });
+        }
+
+        UpdateThemeCardSelection();
+    }
+
+    private void UpdateThemeCardSelection()
+    {
+        AppColorTheme activeTheme = _orchestrator.Settings.ColorTheme;
+        foreach (var card in _themeCardViews)
+        {
+            bool isSelected = card.ThemeId == activeTheme;
+            card.CardButton.SetResourceReference(Control.BackgroundProperty, isSelected ? "OledAccentSurfaceBgBrush" : "OledInputBgBrush");
+            card.CardButton.SetResourceReference(Control.BorderBrushProperty, isSelected ? "OledAccentBrush" : "OledBorderBrush");
+            card.CardButton.BorderThickness = new Thickness(isSelected ? 1.5 : 1);
+            card.ActiveBadge.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
     private void UpdateProfileDelayHint(PowerProfileSettings profile, TextBlock hintText)
     {
         if (profile.DimDelaySeconds == 0 && profile.BlackoutDelaySeconds == 0)
         {
             hintText.Text = "Idle dim & blackout are both 0s (disabled for this profile).";
-            hintText.Foreground = (Brush)FindResource("OledWarningBrush");
+            hintText.SetResourceReference(TextBlock.ForegroundProperty, "OledWarningBrush");
             hintText.Visibility = Visibility.Visible;
         }
         else if (profile.DimDelaySeconds == 0)
         {
             hintText.Text = "Dim delay is 0s — display will jump directly to blackout.";
-            hintText.Foreground = (Brush)FindResource("OledTextSecondaryBrush");
+            hintText.SetResourceReference(TextBlock.ForegroundProperty, "OledTextSecondaryBrush");
             hintText.Visibility = Visibility.Visible;
         }
         else if (profile.BlackoutDelaySeconds > 0 && profile.DimDelaySeconds >= profile.BlackoutDelaySeconds)
         {
             hintText.Text = "Dim delay >= Blackout delay — dimming is skipped; display jumps straight to blackout.";
-            hintText.Foreground = (Brush)FindResource("OledWarningBrush");
+            hintText.SetResourceReference(TextBlock.ForegroundProperty, "OledWarningBrush");
             hintText.Visibility = Visibility.Visible;
         }
         else
@@ -1197,30 +1352,36 @@ public partial class MainWindow : Window
         }
     }
 
-    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    private static SolidColorBrush CreateFrozenBrush(Color color)
     {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        var brush = new SolidColorBrush(color);
         brush.Freeze();
         return brush;
     }
 
     private Border CreateCardBorder() => new() { Style = (Style)FindResource("CardBorderStyle") };
 
-    private static Border CreatePill(string text, Brush bg, Brush fg) => new()
+    private static Border CreatePill(string text, string bgResourceKey, string fgResourceKey)
     {
-        Background = bg,
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(8, 2, 8, 2),
-        Margin = new Thickness(8, 0, 0, 0),
-        VerticalAlignment = VerticalAlignment.Center,
-        Child = new TextBlock
+        var pillText = new TextBlock
         {
             Text = text,
             FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = fg
-        }
-    };
+            FontWeight = FontWeights.SemiBold
+        };
+        pillText.SetResourceReference(TextBlock.ForegroundProperty, fgResourceKey);
+
+        var pillBorder = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = pillText
+        };
+        pillBorder.SetResourceReference(Border.BackgroundProperty, bgResourceKey);
+        return pillBorder;
+    }
 
     private static bool SelectComboByTag(ComboBox combo, string tag)
     {

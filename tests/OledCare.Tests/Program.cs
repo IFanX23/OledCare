@@ -1,4 +1,6 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Media;
 using OledCare.App.Services;
 using OledCare.Core.Logic;
 using OledCare.Core.Models;
@@ -42,6 +44,7 @@ internal static class Program
         RunTest("ProtectionOrchestrator pause precedence & short-circuit", TestOrchestratorPausePrecedence);
         RunTest("HardwareDimController transition, percent change & lock", TestOrchestratorHardwareDimSequencing);
         RunTest("ProtectionOrchestrator rest-cycle & display-off accounting", TestOrchestratorRestCycleAndDisplayOff);
+        RunTest("ThemeManager palettes, contrast, keys & live resource swap", TestColorThemesAndPalettes);
 
         Console.WriteLine();
         Console.WriteLine("Live Read-Only Windows API Smoke Checks:");
@@ -196,12 +199,19 @@ internal static class Program
             original.FocusDimEnabled = true;
             original.AcProfile.DimDelaySeconds = 240;
             original.ProcessWhitelist.Add("mpv");
+            original.ColorTheme = AppColorTheme.OledAmethyst;
 
             JsonFileStore.SaveAtomic(path, original);
             var loaded = JsonFileStore.Load(path, AppSettings.CreateDefault);
             Assert(loaded.FocusDimEnabled, "Round-trip FocusDimEnabled");
             Assert(loaded.AcProfile.DimDelaySeconds == 240, "Round-trip DimDelaySeconds");
             Assert(loaded.ProcessWhitelist.Contains("mpv"), "Round-trip ProcessWhitelist");
+            Assert(loaded.ColorTheme == AppColorTheme.OledAmethyst, "Round-trip ColorTheme");
+
+            // Legacy JSON without ColorTheme must default to OledEmerald
+            File.WriteAllText(path, """{ "ProtectionEnabled": true }""");
+            var legacy = JsonFileStore.Load(path, AppSettings.CreateDefault);
+            Assert(legacy.ColorTheme == AppColorTheme.OledEmerald, "Legacy JSON without ColorTheme must default to OledEmerald");
 
             // Corrupt JSON recovery
             File.WriteAllText(path, "{ broken json !!!");
@@ -824,6 +834,103 @@ internal static class Program
         Assert(!ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.FullscreenApp, 30, 10), "Paused display must not pixel-shift");
         Assert(!ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.None, 5, 10), "Recently active display must not pixel-shift");
         Assert(ProtectionOrchestrator.IsDisplayEligibleForPixelShift(IdleStage.Active, PauseReason.None, 10, 10), "Idle Active unpaused display must pixel-shift");
+    }
+
+    private static void TestColorThemesAndPalettes()
+    {
+        var enumValues = Enum.GetValues<AppColorTheme>();
+        var themes = ThemeManager.AllThemes;
+        Assert(themes.Count == enumValues.Length, $"Expected {enumValues.Length} themes, got {themes.Count}");
+
+        var seenIds = new HashSet<AppColorTheme>();
+        foreach (var palette in themes)
+        {
+            Assert(seenIds.Add(palette.Id), $"Duplicate theme id: {palette.Id}");
+            Assert(!string.IsNullOrWhiteSpace(palette.DisplayName), $"{palette.Id} DisplayName must not be empty");
+            Assert(!string.IsNullOrWhiteSpace(palette.Tagline), $"{palette.Id} Tagline must not be empty");
+
+            if (palette.IsTrueBlack)
+            {
+                Assert(palette.Bg == Colors.Black, $"{palette.Id} true-black theme must have #000000 Bg");
+            }
+            else if (palette.IsDark)
+            {
+                Assert(palette.Bg != Colors.Black, $"{palette.Id} soft-dark theme should not use pure #000000 Bg");
+            }
+
+            Assert(palette.IsDark == (RelativeLuminance(palette.Bg) < 0.5), $"{palette.Id} IsDark flag mismatch with Bg luminance");
+
+            double textOnBg = ContrastRatio(palette.TextPrimary, palette.Bg);
+            double textOnCard = ContrastRatio(palette.TextPrimary, palette.Card);
+            double accentFgOnBtn = ContrastRatio(palette.AccentForeground, palette.AccentButtonBg);
+            Assert(textOnBg >= 4.5, $"{palette.Id} TextPrimary on Bg contrast {textOnBg:0.00} < 4.5");
+            Assert(textOnCard >= 4.5, $"{palette.Id} TextPrimary on Card contrast {textOnCard:0.00} < 4.5");
+            Assert(accentFgOnBtn >= 4.5, $"{palette.Id} AccentForeground on AccentButtonBg contrast {accentFgOnBtn:0.00} < 4.5");
+
+            double accentWarningDist = RgbDistance(palette.Accent, palette.Warning);
+            Assert(accentWarningDist > 40.0, $"{palette.Id} Accent vs Warning RGB distance {accentWarningDist:0.0} must exceed 40");
+
+            var dict = ThemeManager.BuildResourceDictionary(palette);
+            foreach (string colorKey in ThemeManager.RequiredColorKeys)
+            {
+                Assert(dict.Contains(colorKey) && dict[colorKey] is Color, $"{palette.Id} missing Color key {colorKey}");
+            }
+
+            foreach (string brushKey in ThemeManager.RequiredBrushKeys)
+            {
+                Assert(dict.Contains(brushKey) && dict[brushKey] is SolidColorBrush scb && scb.IsFrozen,
+                    $"{palette.Id} missing or unfrozen SolidColorBrush key {brushKey}");
+            }
+        }
+
+        // Unknown enum fallback
+        Assert(ThemeManager.GetPalette((AppColorTheme)999).Id == AppColorTheme.OledEmerald, "Unknown theme must fall back to OledEmerald");
+
+        // In-place resource dictionary swapping without leaking merged dictionaries
+        var hostResources = new ResourceDictionary();
+        hostResources.MergedDictionaries.Add(new ResourceDictionary { ["UnrelatedKey"] = "keep" });
+
+        ThemeManager.ApplyThemeToResources(hostResources, AppColorTheme.OledSapphire);
+        Assert(hostResources.MergedDictionaries.Count == 2, "First theme apply should insert exactly one palette dictionary");
+        Assert(hostResources["OledAccentBrush"] is SolidColorBrush sap && sap.Color == ThemeManager.GetPalette(AppColorTheme.OledSapphire).Accent,
+            "Sapphire accent brush must be active");
+        Assert((Color)hostResources["OledBgColor"] == Colors.Black, "Sapphire Bg must be #000000");
+
+        ThemeManager.ApplyThemeToResources(hostResources, AppColorTheme.SoftDaylight);
+        Assert(hostResources.MergedDictionaries.Count == 2, "Second theme apply must replace palette dictionary in-place");
+        Assert(hostResources["OledAccentBrush"] is SolidColorBrush day && day.Color == ThemeManager.GetPalette(AppColorTheme.SoftDaylight).Accent,
+            "SoftDaylight accent brush must be active");
+        Assert((Color)hostResources["OledBgColor"] == ThemeManager.GetPalette(AppColorTheme.SoftDaylight).Bg,
+            "SoftDaylight Bg must update");
+        Assert(Equals(hostResources["UnrelatedKey"], "keep"), "Unrelated merged dictionary must remain untouched");
+    }
+
+    private static double RelativeLuminance(Color c)
+    {
+        static double Channel(byte v)
+        {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+    }
+
+    private static double ContrastRatio(Color a, Color b)
+    {
+        double l1 = RelativeLuminance(a);
+        double l2 = RelativeLuminance(b);
+        double lighter = Math.Max(l1, l2);
+        double darker = Math.Min(l1, l2);
+        return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    private static double RgbDistance(Color a, Color b)
+    {
+        double dr = a.R - b.R;
+        double dg = a.G - b.G;
+        double db = a.B - b.B;
+        return Math.Sqrt(dr * dr + dg * dg + db * db);
     }
 
     private static void SmokeTestDisplays()

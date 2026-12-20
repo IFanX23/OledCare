@@ -27,7 +27,7 @@
                         Margin="0,0,10,0"
                         VerticalAlignment="Center" />
                 <TextBlock x:Name="SlideIndexText"
-                           Foreground="#10B981"
+                           Foreground="{DynamicResource OledAccentBrush}"
                            FontSize="13.5"
                            FontWeight="SemiBold"
                            Margin="0,0,12,0"

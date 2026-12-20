@@ -29,9 +29,9 @@
             <StackPanel x:Name="DotsPanel"
                         Orientation="Horizontal"
                         Visibility="Collapsed">
-                <Ellipse x:Name="Dot1" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.18" />
-                <Ellipse x:Name="Dot2" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.12" />
-                <Ellipse x:Name="Dot3" Width="10" Height="10" Fill="#10B981" Margin="8,0" Opacity="0.18" />
+                <Ellipse x:Name="Dot1" Width="10" Height="10" Fill="{DynamicResource OledAccentBrush}" Margin="8,0" Opacity="0.18" />
+                <Ellipse x:Name="Dot2" Width="10" Height="10" Fill="{DynamicResource OledAccentBrush}" Margin="8,0" Opacity="0.12" />
+                <Ellipse x:Name="Dot3" Width="10" Height="10" Fill="{DynamicResource OledAccentBrush}" Margin="8,0" Opacity="0.18" />
             </StackPanel>
         </Canvas>
     </Grid>

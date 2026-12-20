@@ -14,6 +14,19 @@ public enum SweepPattern
     PixelInversionNoise = 2
 }
 
+public enum AppColorTheme
+{
+    OledEmerald = 0,
+    OledSapphire = 1,
+    OledAmethyst = 2,
+    OledAmber = 3,
+    OledCrimson = 4,
+    OledMono = 5,
+    MidnightSlate = 6,
+    WarmCharcoal = 7,
+    SoftDaylight = 8
+}
+
 public sealed class PowerProfileSettings
 {
     public int DimDelaySeconds { get; set; } = 180;
@@ -78,6 +91,7 @@ public sealed class AppSettings
     public bool ExcludeOverlaysFromCapture { get; set; } = true;
     public bool StartWithWindows { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
+    public AppColorTheme ColorTheme { get; set; } = AppColorTheme.OledEmerald;
 
     public Dictionary<string, DisplayProtectionPreference> DisplayPreferences { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
