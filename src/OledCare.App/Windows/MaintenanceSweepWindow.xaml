@@ -7,6 +7,7 @@
         ShowInTaskbar="True"
         Topmost="True"
         Cursor="None"
+        Icon="pack://application:,,,/OledCare;component/Assets/oledcare.ico"
         Title="OledCare Retention Sweep">
     <Grid x:Name="RootGrid" Background="#000000">
         <Image x:Name="PatternImage" Stretch="Fill" />

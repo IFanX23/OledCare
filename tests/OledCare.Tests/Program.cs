@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using OledCare.App.Controls;
 using OledCare.App.Services;
 using OledCare.Core.Logic;
 using OledCare.Core.Models;
@@ -45,6 +47,9 @@ internal static class Program
         RunTest("HardwareDimController transition, percent change & lock", TestOrchestratorHardwareDimSequencing);
         RunTest("ProtectionOrchestrator rest-cycle & display-off accounting", TestOrchestratorRestCycleAndDisplayOff);
         RunTest("ThemeManager palettes, contrast, keys & live resource swap", TestColorThemesAndPalettes);
+        RunTest("ProtectionOrchestrator IsProtectionActive state matrix", TestProtectionActiveStateMatrix);
+        RunTest("OledCareIconRenderer surfaces, DPI & ICO frames", TestOledCareIconRenderer);
+        RunTest("OledCareIconView surface switching, theme palettes & layer state", TestOledCareIconView);
 
         Console.WriteLine();
         Console.WriteLine("Live Read-Only Windows API Smoke Checks:");
@@ -903,6 +908,167 @@ internal static class Program
         Assert((Color)hostResources["OledBgColor"] == ThemeManager.GetPalette(AppColorTheme.SoftDaylight).Bg,
             "SoftDaylight Bg must update");
         Assert(Equals(hostResources["UnrelatedKey"], "keep"), "Unrelated merged dictionary must remain untouched");
+    }
+
+    private static void TestProtectionActiveStateMatrix()
+    {
+        Assert(ProtectionOrchestrator.ComputeIsProtectionActive(true, false, false, 1), "Enabled, unpaused, non-game, 1 OLED -> active");
+        Assert(ProtectionOrchestrator.ComputeIsProtectionActive(true, false, false, 2), "Enabled, unpaused, non-game, 2 OLED -> active");
+        Assert(!ProtectionOrchestrator.ComputeIsProtectionActive(false, false, false, 1), "Disabled -> idle");
+        Assert(!ProtectionOrchestrator.ComputeIsProtectionActive(true, true, false, 1), "Manually paused -> idle");
+        Assert(!ProtectionOrchestrator.ComputeIsProtectionActive(true, false, true, 1), "Game Mode -> idle");
+        Assert(!ProtectionOrchestrator.ComputeIsProtectionActive(true, false, false, 0), "0 OLED displays -> idle");
+    }
+
+    private static void TestOledCareIconRenderer()
+    {
+        var (outerRing, crescent) = OledCareIconRenderer.GetGeometries();
+        Assert(!outerRing.Bounds.IsEmpty, "Outer ring geometry must not be empty");
+        Assert(!crescent.Bounds.IsEmpty, "Crescent geometry must not be empty");
+
+        static Color BrushColor(Brush b) => ((SolidColorBrush)b).Color;
+        var (darkRing, darkActive) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.DarkTaskbar, true);
+        var (_, darkIdle) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.DarkTaskbar, false);
+        Assert(BrushColor(darkRing) == Color.FromRgb(0x94, 0xA3, 0xB8), "DarkTaskbar ring must be #94A3B8");
+        Assert(BrushColor(darkActive) == Color.FromRgb(0x10, 0xB9, 0x81), "DarkTaskbar active crescent must be #10B981");
+        Assert(BrushColor(darkIdle) == Color.FromRgb(0x94, 0xA3, 0xB8), "DarkTaskbar idle crescent must be #94A3B8");
+
+        var (oledRing, oledIdle) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.OledBlack, false);
+        var (_, oledActive) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.OledBlack, true);
+        Assert(BrushColor(oledRing) == Color.FromRgb(0x33, 0x3D, 0x4B), "OledBlack ring must be #333D4B");
+        Assert(BrushColor(oledIdle) == Color.FromRgb(0x33, 0x3D, 0x4B), "OledBlack idle crescent must be #333D4B");
+        Assert(BrushColor(oledActive) == Color.FromRgb(0x10, 0xB9, 0x81), "OledBlack active crescent must be #10B981");
+
+        var (lightRing, lightActive) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.LightMode, true);
+        var (_, lightIdle) = OledCareIconRenderer.GetBrushes(OledCareIconSurface.LightMode, false);
+        Assert(BrushColor(lightRing) == Color.FromRgb(0x2B, 0x33, 0x3E), "LightMode ring must be #2B333E");
+        Assert(BrushColor(lightIdle) == Color.FromRgb(0x64, 0x74, 0x8B), "LightMode idle crescent must be #64748B");
+        Assert(BrushColor(lightActive) == Color.FromRgb(0x05, 0x96, 0x69), "LightMode active crescent must be #059669");
+
+        byte[] act16Png = OledCareIconRenderer.RenderPngFrame(OledCareIconSurface.DarkTaskbar, true, 16, 96.0);
+        byte[] idl16Png = OledCareIconRenderer.RenderPngFrame(OledCareIconSurface.DarkTaskbar, false, 16, 96.0);
+        byte[] act32HiDpi = OledCareIconRenderer.RenderPngFrame(OledCareIconSurface.DarkTaskbar, true, 32, 192.0);
+        byte[] act32StdDpi = OledCareIconRenderer.RenderPngFrame(OledCareIconSurface.DarkTaskbar, true, 32, 96.0);
+
+        static (int W, int H, byte[] Bgra) DecodePng(byte[] png)
+        {
+            using var ms = new MemoryStream(png);
+            var dec = new PngBitmapDecoder(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            var bmp = dec.Frames[0];
+            var bgra = new byte[bmp.PixelWidth * bmp.PixelHeight * 4];
+            bmp.CopyPixels(bgra, bmp.PixelWidth * 4, 0);
+            return (bmp.PixelWidth, bmp.PixelHeight, bgra);
+        }
+
+        var dAct16 = DecodePng(act16Png);
+        var dIdl16 = DecodePng(idl16Png);
+        var dAct32Hi = DecodePng(act32HiDpi);
+        var dAct32Std = DecodePng(act32StdDpi);
+        Assert(dAct16.W == 16 && dAct16.H == 16, "16px @ 96 DPI must be 16x16");
+        Assert(dAct32Hi.W == 32 && dAct32Hi.H == 32, "32px @ 192 DPI must be 32x32");
+        Assert(dAct32Hi.Bgra.SequenceEqual(dAct32Std.Bgra), "16 DIP @ 192 DPI and 32 DIP @ 96 DPI must rasterize identically");
+
+        static bool HasStrongEmerald(byte[] bgra)
+        {
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                if (bgra[i + 3] > 180 && bgra[i + 1] > bgra[i + 2] + 40 && bgra[i + 1] > bgra[i] + 20)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Assert(HasStrongEmerald(dAct16.Bgra), "Active 16px dark-taskbar icon must show emerald crescent");
+        Assert(!HasStrongEmerald(dIdl16.Bgra), "Idle 16px dark-taskbar icon must stay monochrome slate");
+
+        byte[] icoBytes = OledCareIconRenderer.BuildIcoBytes(OledCareIconSurface.DarkTaskbar, true, OledCareIconRenderer.AppIconSizes);
+        Assert(icoBytes.Length > 1000, "Multi-size ICO must be non-trivial");
+        Assert(BitConverter.ToUInt16(icoBytes, 0) == 0 && BitConverter.ToUInt16(icoBytes, 2) == 1, "ICO header must be valid");
+        Assert(BitConverter.ToUInt16(icoBytes, 4) == OledCareIconRenderer.AppIconSizes.Length, "ICO frame count must match AppIconSizes");
+
+        using (var trayActive = OledCareIconRenderer.CreateTrayIcon(OledCareIconSurface.DarkTaskbar, true, 16))
+        using (var trayIdle = OledCareIconRenderer.CreateTrayIcon(OledCareIconSurface.LightMode, false, 32))
+        {
+            Assert(trayActive.Width == 16 && trayActive.Height == 16, "Tray active icon must resolve 16x16");
+            Assert(trayIdle.Width == 32 && trayIdle.Height == 32, "Tray idle icon must resolve 32x32");
+            using var bmp = trayActive.ToBitmap();
+            Assert(bmp.Width == 16 && bmp.Height == 16, "Tray icon bitmap conversion must succeed");
+        }
+
+        var assembly = typeof(OledCareIconRenderer).Assembly;
+        string gResName = $"{assembly.GetName().Name}.g.resources";
+        using var gResStream = assembly.GetManifestResourceStream(gResName);
+        Assert(gResStream is not null, "Compiled assembly must contain WPF g.resources");
+        using var reader = new System.Resources.ResourceReader(gResStream!);
+        bool foundEmbeddedIco = false;
+        foreach (System.Collections.DictionaryEntry entry in reader)
+        {
+            if (string.Equals(entry.Key as string, "assets/oledcare.ico", StringComparison.OrdinalIgnoreCase))
+            {
+                foundEmbeddedIco = true;
+                break;
+            }
+        }
+        Assert(foundEmbeddedIco, "Embedded resource assets/oledcare.ico must exist in OledCare assembly");
+
+        string? dir = AppContext.BaseDirectory;
+        string? repoRoot = null;
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir, "OledCare.sln")))
+            {
+                repoRoot = dir;
+                break;
+            }
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+        Assert(repoRoot is not null, "Repo root with OledCare.sln must be discoverable");
+        string icoPath = Path.Combine(repoRoot!, "src", "OledCare.App", "Assets", "oledcare.ico");
+        Assert(File.Exists(icoPath), "Assets/oledcare.ico must exist on disk");
+        byte[] diskIco = File.ReadAllBytes(icoPath);
+        Assert(BitConverter.ToUInt16(diskIco, 4) == 8, "Assets/oledcare.ico must contain 8 size frames");
+        using var diskMs = new MemoryStream(diskIco);
+        var wpfDecoder = new IconBitmapDecoder(diskMs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        int[] widths = wpfDecoder.Frames.Select(f => f.PixelWidth).OrderBy(x => x).ToArray();
+        Assert(widths.SequenceEqual(OledCareIconRenderer.AppIconSizes), $"Unexpected ICO frame widths: {string.Join(",", widths)}");
+    }
+
+    private static void TestOledCareIconView()
+    {
+        var view = new OledCareIconView();
+        Assert(view.IsProtectionActive, "OledCareIconView must default to active");
+        Assert(view.Surface == OledCareIconSurface.DarkTaskbar, "OledCareIconView must default to DarkTaskbar");
+
+        foreach (AppThemePalette palette in ThemeManager.AllThemes)
+        {
+            view.ApplyThemePalette(palette);
+            OledCareIconSurface expectedSurface = !palette.IsDark
+                ? OledCareIconSurface.LightMode
+                : palette.IsTrueBlack
+                    ? OledCareIconSurface.OledBlack
+                    : OledCareIconSurface.DarkTaskbar;
+            Assert(view.Surface == expectedSurface, $"Palette {palette.Id} must select {expectedSurface}");
+            var active = (SolidColorBrush)view.Resources["OledCareActiveCrescentBrush"];
+            Assert(active.Color == palette.Accent, $"Palette {palette.Id} must apply theme accent to active crescent");
+        }
+
+        view.IsProtectionActive = false;
+        Assert(!view.IsProtectionActive, "IsProtectionActive setter must update DP");
+
+        view.Measure(new Size(32, 32));
+        view.Arrange(new Rect(0, 0, 32, 32));
+        view.UpdateLayout();
+        var idleLayer = (System.Windows.Controls.Canvas)view.FindName("IdleLayer");
+        var activeLayer = (System.Windows.Controls.Canvas)view.FindName("ActiveLayer");
+        Assert(idleLayer.Visibility == Visibility.Visible && activeLayer.Visibility == Visibility.Collapsed,
+            "Idle state must show IdleLayer and collapse ActiveLayer");
+
+        view.IsProtectionActive = true;
+        view.UpdateLayout();
+        Assert(idleLayer.Visibility == Visibility.Collapsed && activeLayer.Visibility == Visibility.Visible,
+            "Active state must collapse IdleLayer and show ActiveLayer");
     }
 
     private static double RelativeLuminance(Color c)

@@ -96,6 +96,7 @@ public partial class MainWindow : Window
         _orchestrator.StateUpdated += OnOrchestratorStateUpdated;
 
         BuildThemePickerCards();
+        BrandLogoIcon.ApplyThemePalette(ThemeManager.GetPalette(_orchestrator.Settings.ColorTheme));
         BindAllControls();
         RefreshDisplayCombos();
         RefreshDashboard();
@@ -103,6 +104,12 @@ public partial class MainWindow : Window
         RefreshStaticUiPage();
         RefreshRunningApps();
         _isUiReady = true;
+    }
+
+    public void ApplyTheme(AppThemePalette palette)
+    {
+        ApplyTitleBarTheme(palette);
+        BrandLogoIcon.ApplyThemePalette(palette);
     }
 
     public void ApplyTitleBarTheme(AppThemePalette palette)
@@ -192,6 +199,7 @@ public partial class MainWindow : Window
         _lastDashboardRefreshUtc = now;
         Dispatcher.BeginInvoke(() =>
         {
+            BrandLogoIcon.IsProtectionActive = _orchestrator.IsProtectionActive;
             if (_activePage == "Dashboard")
             {
                 RefreshDashboard();
@@ -314,6 +322,7 @@ public partial class MainWindow : Window
         PowerBadgeText.SetResourceReference(TextBlock.ForegroundProperty, pwr.IsOnBattery ? "OledWarningBrush" : "OledAccentBrush");
 
         int oledCount = _orchestrator.Displays.Count(_orchestrator.Settings.IsDisplayOled);
+        BrandLogoIcon.IsProtectionActive = _orchestrator.IsProtectionActive;
         if (!_orchestrator.Settings.ProtectionEnabled)
         {
             StatusHeadlineText.Text = "Protection Disabled";

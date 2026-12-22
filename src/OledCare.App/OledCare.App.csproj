@@ -12,10 +12,15 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WPF app uses app.manifest for Per-Monitor V2 DPI; WinForms is only referenced for NotifyIcon. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Company>OledCare</Company>
     <Product>OledCare</Product>
+    <ApplicationIcon>Assets\oledcare.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\oledcare.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />

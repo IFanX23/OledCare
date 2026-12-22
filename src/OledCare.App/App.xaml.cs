@@ -123,12 +123,13 @@ public partial class App : Application
             {
                 _trayIconService?.ShowBalloon(title, message);
             };
-            _orchestrator.StateUpdated += (_, _) => UpdateTrayTooltip();
+            _orchestrator.StateUpdated += (_, _) => UpdateTrayStatus();
             _orchestrator.Start(_hotkeyHost?.Handle ?? 0);
             if (_initialConsoleDisplayOff)
             {
                 _orchestrator.SetConsoleDisplayOff(true);
             }
+            UpdateTrayStatus();
 
             _mainWindow = new MainWindow(
                 this,
@@ -177,7 +178,7 @@ public partial class App : Application
     {
         AppThemePalette palette = ThemeManager.ApplyTheme(this, theme);
         _trayIconService?.ApplyTheme(palette);
-        _mainWindow?.ApplyTitleBarTheme(palette);
+        _mainWindow?.ApplyTheme(palette);
     }
 
     public void ShowDashboard()
@@ -323,7 +324,7 @@ public partial class App : Application
         _trayIconService.ExitRequested += (_, _) => Dispatcher.BeginInvoke(ExitApplication);
     }
 
-    private void UpdateTrayTooltip()
+    private void UpdateTrayStatus()
     {
         if (_trayIconService is null || _orchestrator is null)
         {
@@ -340,6 +341,7 @@ public partial class App : Application
                     : $"Active ({oledCount} OLED)";
 
         _trayIconService.UpdateTooltip($"OledCare — {status}");
+        _trayIconService.SetProtectionActive(_orchestrator.IsProtectionActive);
     }
 
     private void StartActivateListener(CancellationToken token)

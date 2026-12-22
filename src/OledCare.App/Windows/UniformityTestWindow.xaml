@@ -6,6 +6,7 @@
         Background="#000000"
         ShowInTaskbar="True"
         Topmost="True"
+        Icon="pack://application:,,,/OledCare;component/Assets/oledcare.ico"
         Title="OledCare Uniformity Inspector">
     <Grid x:Name="SlideGrid" Background="#000000">
         <Border x:Name="HudOverlay"

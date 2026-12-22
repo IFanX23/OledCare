@@ -1,4 +1,5 @@
-using OledCare.App.Interop;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
@@ -6,11 +7,20 @@ namespace OledCare.App.Services;
 
 public sealed class TrayIconService : IDisposable
 {
+    private const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    private readonly Dispatcher _dispatcher;
     private readonly Forms.NotifyIcon _notifyIcon;
     private readonly Forms.ContextMenuStrip _menu;
-    private Drawing.Icon _trayIcon;
     private readonly Drawing.Font _boldMenuFont;
+    private Drawing.Icon _activeIcon;
+    private Drawing.Icon _idleIcon;
+    private bool _isLightTaskbar;
+    private bool _isProtectionActive;
     private bool _disposed;
+
+    public bool IsProtectionActive => _isProtectionActive;
+    public bool IsLightTaskbar => _isLightTaskbar;
 
     public event EventHandler? OpenDashboardRequested;
     public event Action<TimeSpan?>? PauseRequested;
@@ -20,9 +30,12 @@ public sealed class TrayIconService : IDisposable
     public event EventHandler? EmergencyResetRequested;
     public event EventHandler? ExitRequested;
 
-    public TrayIconService()
+    public TrayIconService(bool initialProtectionActive = true)
     {
-        _trayIcon = CreateOledIcon();
+        _dispatcher = Dispatcher.CurrentDispatcher;
+        _isProtectionActive = initialProtectionActive;
+        _isLightTaskbar = ReadIsTaskbarLightTheme();
+        (_activeIcon, _idleIcon) = CreateIconPair(_isLightTaskbar);
 
         _menu = new Forms.ContextMenuStrip
         {
@@ -75,12 +88,37 @@ public sealed class TrayIconService : IDisposable
 
         _notifyIcon = new Forms.NotifyIcon
         {
-            Icon = _trayIcon,
+            Icon = _isProtectionActive ? _activeIcon : _idleIcon,
             Text = "OledCare — Preventive OLED Protection",
             ContextMenuStrip = _menu,
             Visible = true
         };
         _notifyIcon.DoubleClick += (_, _) => OpenDashboardRequested?.Invoke(this, EventArgs.Empty);
+
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+    }
+
+    public void ApplyTheme(AppThemePalette palette)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        // Keep tray icon strictly on the logo kit's Windows taskbar palette; sync context menu chrome with app theme.
+        _menu.BackColor = ToDrawingColor(palette.PopupBg);
+        _menu.ForeColor = ToDrawingColor(palette.TextPrimary);
+    }
+
+    public void SetProtectionActive(bool isActive)
+    {
+        if (_disposed || _isProtectionActive == isActive)
+        {
+            return;
+        }
+
+        _isProtectionActive = isActive;
+        _notifyIcon.Icon = _isProtectionActive ? _activeIcon : _idleIcon;
     }
 
     public void UpdateTooltip(string text)
@@ -111,54 +149,65 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    public void ApplyTheme(AppThemePalette palette)
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (_disposed)
+        if (_disposed || e.Category != UserPreferenceCategory.General)
         {
             return;
         }
 
-        Drawing.Icon newIcon = CreateOledIcon(palette);
-        Drawing.Icon oldIcon = _trayIcon;
-        _trayIcon = newIcon;
-        _notifyIcon.Icon = newIcon;
-        oldIcon.Dispose();
-
-        _menu.BackColor = ToDrawingColor(palette.PopupBg);
-        _menu.ForeColor = ToDrawingColor(palette.TextPrimary);
-    }
-
-    private static Drawing.Icon CreateOledIcon(AppThemePalette? palette = null)
-    {
-        Drawing.Color bg = palette is null
-            ? Drawing.Color.FromArgb(255, 6, 6, 8)
-            : palette.IsDark
-                ? ToDrawingColor(palette.Sidebar)
-                : Drawing.Color.FromArgb(255, 20, 24, 31);
-        Drawing.Color accent = palette is null
-            ? Drawing.Color.FromArgb(255, 16, 185, 129)
-            : ToDrawingColor(palette.Accent);
-
-        using var bmp = new Drawing.Bitmap(32, 32);
-        using (var g = Drawing.Graphics.FromImage(bmp))
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
         {
-            g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.Clear(Drawing.Color.Transparent);
-
-            using var bgBrush = new Drawing.SolidBrush(bg);
-            g.FillEllipse(bgBrush, 1, 1, 30, 30);
-
-            using var ringPen = new Drawing.Pen(accent, 3.0f);
-            g.DrawEllipse(ringPen, 5, 5, 22, 22);
-
-            using var coreBrush = new Drawing.SolidBrush(accent);
-            g.FillEllipse(coreBrush, 13, 13, 6, 6);
+            return;
         }
 
-        nint hIcon = bmp.GetHicon();
-        Drawing.Icon icon = (Drawing.Icon)Drawing.Icon.FromHandle(hIcon).Clone();
-        NativeMethods.DestroyIcon(hIcon);
-        return icon;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            bool isLight = ReadIsTaskbarLightTheme();
+            if (isLight == _isLightTaskbar)
+            {
+                return;
+            }
+
+            var (newActive, newIdle) = CreateIconPair(isLight);
+            var oldActive = _activeIcon;
+            var oldIdle = _idleIcon;
+
+            _isLightTaskbar = isLight;
+            _activeIcon = newActive;
+            _idleIcon = newIdle;
+            _notifyIcon.Icon = _isProtectionActive ? _activeIcon : _idleIcon;
+
+            oldActive.Dispose();
+            oldIdle.Dispose();
+        });
+    }
+
+    internal static bool ReadIsTaskbarLightTheme()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath, writable: false);
+            return key?.GetValue("SystemUsesLightTheme") is int value ? value != 0 : true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (Drawing.Icon Active, Drawing.Icon Idle) CreateIconPair(bool isLightTaskbar)
+    {
+        var surface = isLightTaskbar ? OledCareIconSurface.LightMode : OledCareIconSurface.DarkTaskbar;
+        int preferredSize = Forms.SystemInformation.SmallIconSize.Width;
+        return (
+            OledCareIconRenderer.CreateTrayIcon(surface, isActive: true, preferredSize),
+            OledCareIconRenderer.CreateTrayIcon(surface, isActive: false, preferredSize));
     }
 
     private static Drawing.Color ToDrawingColor(System.Windows.Media.Color c) =>
@@ -172,10 +221,12 @@ public sealed class TrayIconService : IDisposable
         }
 
         _disposed = true;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();
         _boldMenuFont.Dispose();
-        _trayIcon.Dispose();
+        _activeIcon.Dispose();
+        _idleIcon.Dispose();
     }
 }

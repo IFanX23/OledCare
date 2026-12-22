@@ -214,7 +214,19 @@ public sealed class ProtectionOrchestrator : IDisposable
     public bool IsPausedManually => _pauseUntilRestart || (_manualPauseUntilUtc.HasValue && DateTime.UtcNow < _manualPauseUntilUtc.Value);
     public DateTime? ManualPauseUntilUtc => _manualPauseUntilUtc;
     public bool IsPausedUntilRestart => _pauseUntilRestart;
+    public bool IsProtectionActive => ComputeIsProtectionActive(
+        Settings.ProtectionEnabled,
+        IsPausedManually,
+        Settings.GameModeEnabled,
+        Displays.Count(Settings.IsDisplayOled));
     public int TrackedPixelShiftWindows => _pixelShiftService.TrackedWindowCount;
+
+    internal static bool ComputeIsProtectionActive(
+        bool protectionEnabled,
+        bool isPausedManually,
+        bool gameModeEnabled,
+        int oledDisplayCount) =>
+        protectionEnabled && !isPausedManually && !gameModeEnabled && oledDisplayCount > 0;
 
     public event EventHandler? StateUpdated;
     public event Action<string, string>? NotificationRequested;

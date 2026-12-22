@@ -7,6 +7,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Themes/OledPaletteDefault.xaml" />
                 <ResourceDictionary Source="Themes/OledDarkTheme.xaml" />
+                <ResourceDictionary Source="Themes/OledCareIcons.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

@@ -1,0 +1,60 @@
+<UserControl x:Class="OledCare.App.Controls.OledCareIconView"
+             x:Name="Root"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="32"
+             Height="32"
+             IsHitTestVisible="False">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/OledCare;component/Themes/OledCareIcons.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Viewbox Stretch="Uniform"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+        <Grid Width="100" Height="100">
+
+            <!-- IDLE LAYER -->
+            <Canvas x:Name="IdleLayer">
+                <Canvas.Style>
+                    <Style TargetType="Canvas">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsProtectionActive, ElementName=Root}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Canvas.Style>
+
+                <Path Data="{StaticResource OledCareOuterRingGeometry}"
+                      Fill="{DynamicResource OledCareRingBrush}" />
+                <Path Data="{StaticResource OledCareCrescentGeometry}"
+                      Fill="{DynamicResource OledCareIdleCrescentBrush}" />
+            </Canvas>
+
+            <!-- ACTIVE LAYER -->
+            <Canvas x:Name="ActiveLayer">
+                <Canvas.Style>
+                    <Style TargetType="Canvas">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsProtectionActive, ElementName=Root}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Canvas.Style>
+
+                <Path Data="{StaticResource OledCareOuterRingGeometry}"
+                      Fill="{DynamicResource OledCareRingBrush}" />
+                <Path Data="{StaticResource OledCareCrescentGeometry}"
+                      Fill="{DynamicResource OledCareActiveCrescentBrush}" />
+            </Canvas>
+
+        </Grid>
+    </Viewbox>
+</UserControl>
