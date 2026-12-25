@@ -5,6 +5,8 @@ using System.Windows.Threading;
 using OledCare.App.Interop;
 using OledCare.App.Services;
 using OledCare.App.Windows;
+using OledCare.Core.Logic;
+using OledCare.Core.Models;
 
 namespace OledCare.App;
 
@@ -32,6 +34,8 @@ public partial class App : Application
     private int _uiThreadId;
     private EventWaitHandle? _activateEvent;
     private CancellationTokenSource? _activateCts;
+    private CancellationTokenSource? _startupDelayCts;
+    private volatile bool _activatedDuringStartupDelay;
     private HwndSource? _hotkeyHost;
     private nint _powerSettingNotifyHandle;
     private bool _initialConsoleDisplayOff;
@@ -61,8 +65,8 @@ public partial class App : Application
         base.OnStartup(e);
         _uiThreadId = Environment.CurrentManagedThreadId;
 
-        bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
-        bool smokeTestMode = e.Args.Any(a => string.Equals(a, "--smoke-test", StringComparison.OrdinalIgnoreCase));
+        StartupLaunchOptions launch = StartupCommandLogic.ParseLaunchArguments(e.Args);
+        bool smokeTestMode = launch.SmokeTestMode;
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
@@ -95,6 +99,30 @@ public partial class App : Application
             StartActivateListener(_activateCts.Token);
         }
 
+        if (launch.IsAutoStart && !smokeTestMode && launch.DelaySeconds > 0 && !_activatedDuringStartupDelay)
+        {
+            var delayCts = new CancellationTokenSource();
+            Interlocked.Exchange(ref _startupDelayCts, delayCts);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(launch.DelaySeconds), delayCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled by manual relaunch or shutdown/sign-out.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _startupDelayCts, null)?.Dispose();
+            }
+
+            if (_isExplicitExit)
+            {
+                Shutdown(0);
+                return;
+            }
+        }
+
         try
         {
             InitializeHotkeyHost();
@@ -115,8 +143,15 @@ public partial class App : Application
                 _pixelShiftService,
                 _overlayManager);
 
+            StartupReconcileResult reconcile = _startupService.ReconcileOnLaunch(_orchestrator.Settings);
+            if (reconcile.SettingsChanged)
+            {
+                _orchestrator.SaveSettings();
+            }
+
             _trayIconService = new TrayIconService();
             WireTrayEvents();
+            _trayIconService.SetStartWithWindowsChecked(reconcile.Status.IsEffectivelyEnabled);
             ApplyColorTheme(_orchestrator.Settings.ColorTheme);
 
             _orchestrator.NotificationRequested += (title, message) =>
@@ -125,6 +160,10 @@ public partial class App : Application
             };
             _orchestrator.StateUpdated += (_, _) => UpdateTrayStatus();
             _orchestrator.Start(_hotkeyHost?.Handle ?? 0);
+            if (!string.IsNullOrWhiteSpace(reconcile.LogMessage))
+            {
+                _orchestrator.AddLog(reconcile.LogMessage);
+            }
             if (_initialConsoleDisplayOff)
             {
                 _orchestrator.SetConsoleDisplayOff(true);
@@ -146,11 +185,12 @@ public partial class App : Application
                 return;
             }
 
-            if (!startMinimized)
+            bool effectiveStartMinimized = launch.StartMinimized && !_activatedDuringStartupDelay;
+            if (!effectiveStartMinimized)
             {
                 ShowDashboard();
             }
-            else
+            else if (_orchestrator.Settings.ShowStartupNotification)
             {
                 _trayIconService.ShowBalloon("OledCare Running", "Minimized to tray. Press Ctrl+Alt+Shift+O for emergency reset.", 3000);
             }
@@ -179,6 +219,123 @@ public partial class App : Application
         AppThemePalette palette = ThemeManager.ApplyTheme(this, theme);
         _trayIconService?.ApplyTheme(palette);
         _mainWindow?.ApplyTheme(palette);
+    }
+
+    public StartupStatus GetStartupStatus()
+    {
+        if (_startupService is null)
+        {
+            return new StartupStatus(
+                StartupRegistrationState.Unavailable,
+                RegisteredCommand: null,
+                RegisteredExecutablePath: null,
+                CurrentExecutablePath: Environment.ProcessPath,
+                RegisteredPathExists: false,
+                ApprovalState: StartupApprovalState.Approved,
+                Summary: "Unavailable",
+                Detail: "Startup service is not initialized.");
+        }
+
+        return _startupService.GetStatus(_orchestrator?.Settings);
+    }
+
+    public StartupActionResult SetStartWithWindows(bool enabled, bool notifyOnFailure = false)
+    {
+        if (_startupService is null || _orchestrator is null)
+        {
+            return new StartupActionResult(false, "Startup service is not initialized.", GetStartupStatus());
+        }
+
+        AppSettings s = _orchestrator.Settings;
+        StartupActionResult result = _startupService.ApplyConfiguration(
+            enabled,
+            s.StartMinimizedWithWindows,
+            s.StartupDelaySeconds,
+            clearWindowsDisabledBlock: true);
+
+        s.StartWithWindows = result.Status.IsEffectivelyEnabled;
+        if (result.Status.IsEffectivelyEnabled)
+        {
+            s.StartupPromptDismissed = true;
+        }
+
+        _orchestrator.SaveSettings();
+        _orchestrator.AddLog(result.Message);
+        _trayIconService?.SetStartWithWindowsChecked(result.Status.IsEffectivelyEnabled);
+        _mainWindow?.RefreshStartupUi();
+
+        if (!result.Success && notifyOnFailure)
+        {
+            _trayIconService?.ShowBalloon("OledCare Startup", result.Message, 4000);
+        }
+
+        return result;
+    }
+
+    public StartupActionResult UpdateStartupLaunchOptions(
+        bool startMinimized,
+        int delaySeconds,
+        bool showStartupNotification)
+    {
+        if (_startupService is null || _orchestrator is null)
+        {
+            return new StartupActionResult(false, "Startup service is not initialized.", GetStartupStatus());
+        }
+
+        AppSettings s = _orchestrator.Settings;
+        s.StartMinimizedWithWindows = startMinimized;
+        s.StartupDelaySeconds = StartupCommandLogic.ClampDelaySeconds(delaySeconds);
+        s.ShowStartupNotification = showStartupNotification;
+
+        StartupStatus status = _startupService.GetStatus(s);
+        StartupActionResult result;
+        if (status.State is StartupRegistrationState.Active or StartupRegistrationState.OptionsOutOfSync)
+        {
+            result = _startupService.ApplyConfiguration(
+                enabled: true,
+                s.StartMinimizedWithWindows,
+                s.StartupDelaySeconds,
+                clearWindowsDisabledBlock: false);
+            s.StartWithWindows = result.Status.IsEffectivelyEnabled;
+            _orchestrator.AddLog(result.Message);
+        }
+        else
+        {
+            result = new StartupActionResult(true, "Startup launch options saved.", status);
+        }
+
+        _orchestrator.SaveSettings();
+        _trayIconService?.SetStartWithWindowsChecked(result.Status.IsEffectivelyEnabled);
+        _mainWindow?.RefreshStartupUi();
+        return result;
+    }
+
+    public StartupActionResult RepairStartupPath()
+    {
+        if (_startupService is null || _orchestrator is null)
+        {
+            return new StartupActionResult(false, "Startup service is not initialized.", GetStartupStatus());
+        }
+
+        AppSettings s = _orchestrator.Settings;
+        StartupActionResult result = _startupService.RepairPath(s.StartMinimizedWithWindows, s.StartupDelaySeconds);
+        s.StartWithWindows = result.Status.IsEffectivelyEnabled;
+        _orchestrator.SaveSettings();
+        _orchestrator.AddLog(result.Message);
+        _trayIconService?.SetStartWithWindowsChecked(result.Status.IsEffectivelyEnabled);
+        _mainWindow?.RefreshStartupUi();
+        return result;
+    }
+
+    public void SyncTrayStartupState()
+    {
+        if (_trayIconService is null || _startupService is null)
+        {
+            return;
+        }
+
+        StartupStatus status = _startupService.GetStatus(_orchestrator?.Settings);
+        _trayIconService.SetStartWithWindowsChecked(status.IsEffectivelyEnabled);
     }
 
     public void ShowDashboard()
@@ -321,6 +478,7 @@ public partial class App : Application
         _trayIconService.BlackoutNowRequested += (_, _) => Dispatcher.BeginInvoke(() => _orchestrator?.ManualBlackoutNow());
         _trayIconService.RestDisplayOffRequested += (_, _) => Dispatcher.BeginInvoke(() => _orchestrator?.RestDisplayNow());
         _trayIconService.EmergencyResetRequested += (_, _) => Dispatcher.BeginInvoke(TriggerEmergencyReset);
+        _trayIconService.StartWithWindowsToggleRequested += enable => Dispatcher.BeginInvoke(() => SetStartWithWindows(enable, notifyOnFailure: true));
         _trayIconService.ExitRequested += (_, _) => Dispatcher.BeginInvoke(ExitApplication);
     }
 
@@ -359,6 +517,16 @@ public partial class App : Application
                 int index = WaitHandle.WaitAny(handles);
                 if (index == 0)
                 {
+                    _activatedDuringStartupDelay = true;
+                    try
+                    {
+                        Volatile.Read(ref _startupDelayCts)?.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Delay already completed and disposed.
+                    }
+
                     Dispatcher.BeginInvoke(ShowDashboard);
                 }
                 else
@@ -376,6 +544,12 @@ public partial class App : Application
         // Thread-safe hardware/service restoration always runs once even if triggered from a background crash thread.
         if (Interlocked.Exchange(ref _nonUiCleanupExecuted, 1) == 0)
         {
+            try
+            {
+                Volatile.Read(ref _startupDelayCts)?.Cancel();
+            }
+            catch { }
+
             try
             {
                 _activateCts?.Cancel();

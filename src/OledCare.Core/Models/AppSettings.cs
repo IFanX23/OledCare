@@ -90,6 +90,10 @@ public sealed class AppSettings
 
     public bool ExcludeOverlaysFromCapture { get; set; } = true;
     public bool StartWithWindows { get; set; }
+    public bool StartMinimizedWithWindows { get; set; } = true;
+    public int StartupDelaySeconds { get; set; }
+    public bool ShowStartupNotification { get; set; } = true;
+    public bool StartupPromptDismissed { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public AppColorTheme ColorTheme { get; set; } = AppColorTheme.OledEmerald;
 

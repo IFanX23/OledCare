@@ -12,6 +12,7 @@ public sealed class TrayIconService : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly Forms.NotifyIcon _notifyIcon;
     private readonly Forms.ContextMenuStrip _menu;
+    private readonly Forms.ToolStripMenuItem _startWithWindowsItem;
     private readonly Drawing.Font _boldMenuFont;
     private Drawing.Icon _activeIcon;
     private Drawing.Icon _idleIcon;
@@ -28,6 +29,7 @@ public sealed class TrayIconService : IDisposable
     public event EventHandler? BlackoutNowRequested;
     public event EventHandler? RestDisplayOffRequested;
     public event EventHandler? EmergencyResetRequested;
+    public event Action<bool>? StartWithWindowsToggleRequested;
     public event EventHandler? ExitRequested;
 
     public TrayIconService(bool initialProtectionActive = true)
@@ -39,9 +41,14 @@ public sealed class TrayIconService : IDisposable
 
         _menu = new Forms.ContextMenuStrip
         {
-            BackColor = Drawing.Color.FromArgb(14, 14, 18),
+            BackColor = Drawing.Color.FromArgb(14, 14, 19),
             ForeColor = Drawing.Color.FromArgb(228, 228, 231),
-            ShowImageMargin = false
+            ShowImageMargin = false,
+            ShowCheckMargin = true
+        };
+        _menu.Renderer = new Forms.ToolStripProfessionalRenderer(new OledMenuColorTable(ThemeManager.GetPalette(OledCare.Core.Models.AppColorTheme.OledEmerald)))
+        {
+            RoundedEdges = false
         };
 
         var openItem = new Forms.ToolStripMenuItem("Open Dashboard");
@@ -70,6 +77,12 @@ public sealed class TrayIconService : IDisposable
         var emergencyItem = new Forms.ToolStripMenuItem("Emergency Reset (Ctrl+Alt+Shift+O)");
         emergencyItem.Click += (_, _) => EmergencyResetRequested?.Invoke(this, EventArgs.Empty);
 
+        _startWithWindowsItem = new Forms.ToolStripMenuItem("Start with Windows")
+        {
+            CheckOnClick = false
+        };
+        _startWithWindowsItem.Click += (_, _) => StartWithWindowsToggleRequested?.Invoke(!_startWithWindowsItem.Checked);
+
         var exitItem = new Forms.ToolStripMenuItem("Exit OledCare");
         exitItem.Click += (_, _) => ExitRequested?.Invoke(this, EventArgs.Empty);
 
@@ -83,6 +96,8 @@ public sealed class TrayIconService : IDisposable
         _menu.Items.Add(blackoutItem);
         _menu.Items.Add(restOffItem);
         _menu.Items.Add(emergencyItem);
+        _menu.Items.Add(new Forms.ToolStripSeparator());
+        _menu.Items.Add(_startWithWindowsItem);
         _menu.Items.Add(new Forms.ToolStripSeparator());
         _menu.Items.Add(exitItem);
 
@@ -106,8 +121,45 @@ public sealed class TrayIconService : IDisposable
         }
 
         // Keep tray icon strictly on the logo kit's Windows taskbar palette; sync context menu chrome with app theme.
-        _menu.BackColor = ToDrawingColor(palette.PopupBg);
-        _menu.ForeColor = ToDrawingColor(palette.TextPrimary);
+        Drawing.Color bg = ToDrawingColor(palette.PopupBg);
+        Drawing.Color fg = ToDrawingColor(palette.TextPrimary);
+        _menu.BackColor = bg;
+        _menu.ForeColor = fg;
+        _menu.Renderer = new Forms.ToolStripProfessionalRenderer(new OledMenuColorTable(palette))
+        {
+            RoundedEdges = false
+        };
+        foreach (Forms.ToolStripItem item in _menu.Items)
+        {
+            item.ForeColor = fg;
+        }
+    }
+
+    public void SetStartWithWindowsChecked(bool isChecked)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_dispatcher.CheckAccess())
+        {
+            _startWithWindowsItem.Checked = isChecked;
+            return;
+        }
+
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed)
+            {
+                _startWithWindowsItem.Checked = isChecked;
+            }
+        });
     }
 
     public void SetProtectionActive(bool isActive)
@@ -212,6 +264,40 @@ public sealed class TrayIconService : IDisposable
 
     private static Drawing.Color ToDrawingColor(System.Windows.Media.Color c) =>
         Drawing.Color.FromArgb(c.A, c.R, c.G, c.B);
+
+    private sealed class OledMenuColorTable : Forms.ProfessionalColorTable
+    {
+        private readonly Drawing.Color _popupBg;
+        private readonly Drawing.Color _border;
+        private readonly Drawing.Color _hoverBg;
+        private readonly Drawing.Color _accentDim;
+        private readonly Drawing.Color _accent;
+
+        public OledMenuColorTable(AppThemePalette palette)
+        {
+            UseSystemColors = false;
+            _popupBg = ToDrawingColor(palette.PopupBg);
+            _border = ToDrawingColor(palette.BorderBright);
+            _hoverBg = ToDrawingColor(palette.ComboHoverBg);
+            _accentDim = ToDrawingColor(palette.AccentDim);
+            _accent = ToDrawingColor(palette.Accent);
+        }
+
+        public override Drawing.Color ToolStripDropDownBackground => _popupBg;
+        public override Drawing.Color ImageMarginGradientBegin => _popupBg;
+        public override Drawing.Color ImageMarginGradientMiddle => _popupBg;
+        public override Drawing.Color ImageMarginGradientEnd => _popupBg;
+        public override Drawing.Color MenuBorder => _border;
+        public override Drawing.Color MenuItemBorder => _accent;
+        public override Drawing.Color MenuItemSelected => _hoverBg;
+        public override Drawing.Color MenuItemSelectedGradientBegin => _hoverBg;
+        public override Drawing.Color MenuItemSelectedGradientEnd => _hoverBg;
+        public override Drawing.Color CheckBackground => _accentDim;
+        public override Drawing.Color CheckSelectedBackground => _accentDim;
+        public override Drawing.Color CheckPressedBackground => _accentDim;
+        public override Drawing.Color SeparatorDark => _border;
+        public override Drawing.Color SeparatorLight => _popupBg;
+    }
 
     public void Dispose()
     {

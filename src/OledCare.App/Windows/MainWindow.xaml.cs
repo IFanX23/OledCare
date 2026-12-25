@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     private bool _isBindingUi;
     private DateTime _lastDashboardRefreshUtc = DateTime.MinValue;
     private string _activePage = "Dashboard";
+    private StartupRegistrationState _lastStartupState = StartupRegistrationState.Disabled;
 
     public MainWindow(
         App app,
@@ -179,7 +180,10 @@ public partial class MainWindow : Window
             case "SmartPause": RefreshSmartPausePage(); break;
             case "Usage": RefreshUsagePage(); break;
             case "Maintenance": RefreshDisplayCombos(); break;
-            case "Settings": BindSettingsPage(); break;
+            case "Settings":
+                BindSettingsPage();
+                _app.SyncTrayStartupState();
+                break;
         }
     }
 
@@ -286,6 +290,18 @@ public partial class MainWindow : Window
         }
     }
 
+    public void RefreshStartupUi()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(RefreshStartupUi);
+            return;
+        }
+
+        BindStartupControls();
+        UpdateStartupOnboardingBanner();
+    }
+
     private void BindSettingsPage()
     {
         bool prev = _isBindingUi;
@@ -293,7 +309,7 @@ public partial class MainWindow : Window
         try
         {
             var s = _orchestrator.Settings;
-            StartWithWindowsToggle.IsChecked = _startupService.IsEnabled();
+            BindStartupControlsCore();
             MinimizeToTrayToggle.IsChecked = s.MinimizeToTrayOnClose;
             ExcludeCaptureToggle.IsChecked = s.ExcludeOverlaysFromCapture;
             HotkeyStatusText.Text = _app.IsHotkeyRegistered
@@ -308,12 +324,99 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BindStartupControls()
+    {
+        bool prev = _isBindingUi;
+        _isBindingUi = true;
+        try
+        {
+            BindStartupControlsCore();
+        }
+        finally
+        {
+            _isBindingUi = prev;
+        }
+    }
+
+    private void BindStartupControlsCore()
+    {
+        var s = _orchestrator.Settings;
+        StartupStatus status = _app.GetStartupStatus();
+        _lastStartupState = status.State;
+
+        StartWithWindowsToggle.IsChecked = status.IsEffectivelyEnabled;
+        SelectComboByTag(StartupLaunchModeCombo, s.StartMinimizedWithWindows ? "Minimized" : "Dashboard");
+        SelectNearestDelayCombo(StartupDelayCombo, s.StartupDelaySeconds);
+        ShowStartupNotificationToggle.IsChecked = s.ShowStartupNotification;
+
+        (string badgeBg, string badgeFg) = status.State switch
+        {
+            StartupRegistrationState.Active or StartupRegistrationState.OptionsOutOfSync =>
+                ("OledAccentDimBrush", "OledAccentBrush"),
+            StartupRegistrationState.DisabledByWindows or StartupRegistrationState.PathMismatch =>
+                ("OledWarningBgBrush", "OledWarningTextBrush"),
+            StartupRegistrationState.Unavailable =>
+                ("OledDangerBgBrush", "OledDangerButtonFgBrush"),
+            _ =>
+                ("OledPillNeutralBgBrush", "OledPillNeutralFgBrush")
+        };
+        StartupStatusBadge.SetResourceReference(Border.BackgroundProperty, badgeBg);
+        StartupStatusBadgeText.SetResourceReference(TextBlock.ForegroundProperty, badgeFg);
+        StartupStatusBadgeText.Text = status.Summary;
+
+        if (status.State is StartupRegistrationState.DisabledByWindows
+            or StartupRegistrationState.PathMismatch
+            or StartupRegistrationState.Unavailable)
+        {
+            StartupDiagnosticBanner.Visibility = Visibility.Visible;
+            StartupDiagnosticText.Text = status.Detail;
+            if (status.State == StartupRegistrationState.PathMismatch)
+            {
+                StartupDiagnosticActionButton.Content = "Repair Path";
+                StartupDiagnosticActionButton.Visibility = Visibility.Visible;
+            }
+            else if (status.State == StartupRegistrationState.DisabledByWindows)
+            {
+                StartupDiagnosticActionButton.Content = "Re-enable";
+                StartupDiagnosticActionButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                StartupDiagnosticActionButton.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            StartupDiagnosticBanner.Visibility = Visibility.Collapsed;
+        }
+
+        string detailLine = status.HasRegistryEntry
+            ? $"HKCU Run: {status.RegisteredCommand}"
+            : status.Detail;
+        StartupDetailText.Text = detailLine;
+        StartupDetailText.ToolTip = status.HasRegistryEntry ? status.RegisteredCommand : status.Detail;
+    }
+
+    private void UpdateStartupOnboardingBanner()
+    {
+        if (StartupOnboardingBanner is null)
+        {
+            return;
+        }
+
+        bool showBanner = !_orchestrator.Settings.StartupPromptDismissed
+                          && !_app.GetStartupStatus().HasRegistryEntry;
+        StartupOnboardingBanner.Visibility = showBanner ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void RefreshDashboard()
     {
         bool prev = _isBindingUi;
         _isBindingUi = true;
         MasterProtectionToggle.IsChecked = _orchestrator.Settings.ProtectionEnabled;
         _isBindingUi = prev;
+
+        UpdateStartupOnboardingBanner();
 
         var pwr = _orchestrator.PowerStatus;
         PowerBadgeText.Text = pwr.IsOnBattery ? $"Battery {pwr.BatteryPercent}%" : "AC Power";
@@ -1131,14 +1234,77 @@ public partial class MainWindow : Window
     {
         if (!_isUiReady || _isBindingUi) return;
         bool enable = StartWithWindowsToggle.IsChecked == true;
-        var (ok, msg) = _startupService.SetEnabled(enable);
-        _orchestrator.Settings.StartWithWindows = ok && enable;
-        _orchestrator.SaveSettings();
-        _orchestrator.AddLog(msg);
+        StartupActionResult result = _app.SetStartWithWindows(enable);
+        if (!result.Success)
+        {
+            RefreshStartupUi();
+            MessageBox.Show(result.Message, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnStartupOptionsChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_isUiReady || _isBindingUi) return;
+
+        string modeTag = (StartupLaunchModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Minimized";
+        bool startMinimized = string.Equals(modeTag, "Minimized", StringComparison.OrdinalIgnoreCase);
+
+        string delayTag = (StartupDelayCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "0";
+        int delaySeconds = int.TryParse(delayTag, out int parsedDelay) ? parsedDelay : 0;
+
+        bool showNotification = ShowStartupNotificationToggle.IsChecked == true;
+        StartupActionResult result = _app.UpdateStartupLaunchOptions(startMinimized, delaySeconds, showNotification);
+        if (!result.Success)
+        {
+            MessageBox.Show(result.Message, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnStartupDiagnosticActionClick(object sender, RoutedEventArgs e)
+    {
+        StartupActionResult result = _lastStartupState == StartupRegistrationState.PathMismatch
+            ? _app.RepairStartupPath()
+            : _app.SetStartWithWindows(true);
+        if (!result.Success)
+        {
+            MessageBox.Show(result.Message, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnOpenWindowsStartupAppsClick(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = StartupService.OpenWindowsStartupSettings();
         if (!ok)
         {
             MessageBox.Show(msg, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private void OnRefreshStartupStatusClick(object sender, RoutedEventArgs e)
+    {
+        RefreshStartupUi();
+        _app.SyncTrayStartupState();
+    }
+
+    private void OnOnboardingEnableStartupClick(object sender, RoutedEventArgs e)
+    {
+        StartupActionResult result = _app.SetStartWithWindows(true);
+        if (!result.Success)
+        {
+            MessageBox.Show(result.Message, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnOnboardingCustomizeStartupClick(object sender, RoutedEventArgs e)
+    {
+        NavSettings.IsChecked = true;
+    }
+
+    private void OnOnboardingDismissStartupClick(object sender, RoutedEventArgs e)
+    {
+        _orchestrator.Settings.StartupPromptDismissed = true;
+        _orchestrator.SaveSettings();
+        UpdateStartupOnboardingBanner();
     }
 
     private void OnAppSettingChanged(object sender, RoutedEventArgs e)
@@ -1167,15 +1333,15 @@ public partial class MainWindow : Window
         {
             _settingsSaveDebounceTimer.Stop();
             _orchestrator.ResetSettingsToDefault();
+            _orchestrator.Settings.StartupPromptDismissed = true;
+            _orchestrator.SaveSettings();
             _app.ApplyColorTheme(_orchestrator.Settings.ColorTheme);
-            if (_startupService.IsEnabled())
+            if (_app.GetStartupStatus().HasRegistryEntry)
             {
-                var (ok, msg) = _startupService.SetEnabled(false);
-                _orchestrator.AddLog(msg);
-                if (!ok)
+                StartupActionResult startupReset = _app.SetStartWithWindows(false);
+                if (!startupReset.Success)
                 {
-                    _orchestrator.Settings.StartWithWindows = true;
-                    _orchestrator.SaveSettings();
+                    MessageBox.Show(startupReset.Message, "OledCare Startup", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
             BindAllControls();
@@ -1390,6 +1556,35 @@ public partial class MainWindow : Window
         };
         pillBorder.SetResourceReference(Border.BackgroundProperty, bgResourceKey);
         return pillBorder;
+    }
+
+    private static void SelectNearestDelayCombo(ComboBox combo, int delaySeconds)
+    {
+        string exactTag = StartupCommandLogic.ClampDelaySeconds(delaySeconds).ToString();
+        if (SelectComboByTag(combo, exactTag))
+        {
+            return;
+        }
+
+        int bestDiff = int.MaxValue;
+        ComboBoxItem? bestItem = null;
+        foreach (object item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi && int.TryParse(cbi.Tag?.ToString(), out int value))
+            {
+                int diff = Math.Abs(value - delaySeconds);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestItem = cbi;
+                }
+            }
+        }
+
+        if (bestItem is not null)
+        {
+            combo.SelectedItem = bestItem;
+        }
     }
 
     private static bool SelectComboByTag(ComboBox combo, string tag)

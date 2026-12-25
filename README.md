@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/IFanX23/OledCare)
 [![.NET](https://img.shields.io/badge/.NET-9.0%20WPF-512BD4?style=flat-square&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)
 [![Dependencies](https://img.shields.io/badge/dependencies-zero-10B981?style=flat-square)](#build-test--publish)
-[![Version](https://img.shields.io/badge/version-1.1.0-1F2937?style=flat-square)](#build-test--publish)
+[![Version](https://img.shields.io/badge/version-1.2.0-1F2937?style=flat-square)](#build-test--publish)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 [Features](#features) · [Colour Themes](#colour-themes) · [Safety & Controls](#safety--emergency-controls) · [Known Limitations & HDR Notes](#known-limitations--hdr-notes) · [Build & Publish](#build-test--publish) · [License](#license)
@@ -52,7 +52,7 @@
 
 - **Global Emergency Hotkey:** `Ctrl + Alt + Shift + O` — immediately clears all overlays, stops sweeps, restores hardware backlight brightness, and restores pixel-shifted windows.
 - **Screen-Capture Privacy:** Overlays use `WDA_EXCLUDEFROMCAPTURE` by default (toggleable in Settings).
-- **Tray-First:** Launches dashboard when opened manually; `--minimized` starts straight to the system tray (optional Windows startup toggle).
+- **Tray-First & Resilient Windows Startup:** Launches dashboard when opened manually; optional **Start with Windows** (`HKCU\...\Run`, no admin required) supports minimized vs. Dashboard launch mode, cancellable sign-in startup delay (`0–60s`, cancelled immediately if you open OledCare manually), silent tray launch without notification balloons, Task Manager `StartupApproved` disabled-state detection, moved-executable path repair, a checkable tray menu toggle, and a dismissible first-run Dashboard banner.
 - **No Admin Required & Zero OEM ACPI Hacks:** Runs as standard user (`asInvoker`) using documented Windows APIs (plus the standard Explorer `SHELLDLL_DefView` command `0x7402` for the optional Hide Desktop Icons toggle).
 
 ## Known Limitations & HDR Notes
@@ -73,7 +73,7 @@ Stored in `%AppData%\OledCare\` (accessible via **Settings → Open Data Folder*
 
 | File | Purpose |
 | --- | --- |
-| `settings.json` | Protection profiles, display OLED overrides, process whitelist, and `ColorTheme` |
+| `settings.json` | Protection profiles, display OLED overrides, process whitelist, startup preferences, and `ColorTheme` |
 | `usage_stats.json` | Per-display active minutes, brightness-weighted wear, and 30-day history |
 | `original_windows_state.json` | One-time backup snapshot taken before changing Static-UI Guards |
 | `oled_black.bmp` | Generated pure `#000000` 16×16 wallpaper bitmap used by the OLED Wallpaper guard |

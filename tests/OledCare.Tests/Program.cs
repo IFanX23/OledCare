@@ -50,6 +50,9 @@ internal static class Program
         RunTest("ProtectionOrchestrator IsProtectionActive state matrix", TestProtectionActiveStateMatrix);
         RunTest("OledCareIconRenderer surfaces, DPI & ICO frames", TestOledCareIconRenderer);
         RunTest("OledCareIconView surface switching, theme palettes & layer state", TestOledCareIconView);
+        RunTest("StartupCommandLogic args, paths & StartupApproved decoding", TestStartupCommandLogic);
+        RunTest("StartupService lifecycle, Task Manager block & path repair", TestStartupServiceLifecycleAndReconcile);
+        RunTest("AppSettings legacy startup JSON backward compatibility", TestStartupSettingsBackwardCompatibility);
 
         Console.WriteLine();
         Console.WriteLine("Live Read-Only Windows API Smoke Checks:");
@@ -59,6 +62,7 @@ internal static class Program
         RunTest("AudioActivityService live COM session enumeration", SmokeTestAudio);
         RunTest("SystemActivityService power, foreground & fullscreen checks", SmokeTestSystemActivity);
         RunTest("BrightnessService graceful WMI/DDC probe", SmokeTestBrightness);
+        RunTest("StartupService read-only HKCU Run status check", SmokeTestStartupStatus);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");
@@ -1144,5 +1148,228 @@ internal static class Program
         {
             Console.WriteLine($"       Brightness {d.DeviceName}: Supported={d.HardwareBrightnessSupported} Value={d.CurrentHardwareBrightness?.ToString() ?? "N/A"}");
         }
+    }
+
+    private sealed class InMemoryStartupRegistryStore : IStartupRegistryStore
+    {
+        public string? RunValue { get; set; }
+        public byte[]? ApprovedValue { get; set; }
+        public bool ThrowOnWrite { get; set; }
+
+        public string? ReadRunValue() => RunValue;
+
+        public void WriteRunValue(string command)
+        {
+            if (ThrowOnWrite)
+            {
+                throw new UnauthorizedAccessException("Simulated registry write failure.");
+            }
+            RunValue = command;
+        }
+
+        public void DeleteRunValue()
+        {
+            if (ThrowOnWrite)
+            {
+                throw new UnauthorizedAccessException("Simulated registry delete failure.");
+            }
+            RunValue = null;
+        }
+
+        public byte[]? ReadStartupApprovedValue() => ApprovedValue is null ? null : (byte[])ApprovedValue.Clone();
+
+        public void WriteStartupApprovedEnabled()
+        {
+            if (ThrowOnWrite)
+            {
+                throw new UnauthorizedAccessException("Simulated registry write failure.");
+            }
+            ApprovedValue = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        }
+
+        public void DeleteStartupApprovedValue()
+        {
+            if (ThrowOnWrite)
+            {
+                throw new UnauthorizedAccessException("Simulated registry delete failure.");
+            }
+            ApprovedValue = null;
+        }
+    }
+
+    private static void TestStartupCommandLogic()
+    {
+        string cmdMin = StartupCommandLogic.BuildRunCommand(@"C:\Program Files\OledCare\OledCare.exe", startMinimized: true, delaySeconds: 15);
+        Assert(cmdMin == "\"C:\\Program Files\\OledCare\\OledCare.exe\" --autostart --minimized --delay 15",
+            $"Unexpected minimized delayed command: {cmdMin}");
+
+        string cmdDash = StartupCommandLogic.BuildRunCommand(@"C:\Apps\OledCare.exe", startMinimized: false, delaySeconds: 999);
+        Assert(cmdDash == "\"C:\\Apps\\OledCare.exe\" --autostart --delay 120",
+            $"Expected clamped delay 120 without --minimized, got: {cmdDash}");
+
+        string cmdNoDelay = StartupCommandLogic.BuildRunCommand(@"C:\Apps\OledCare.exe", startMinimized: true, delaySeconds: -5);
+        Assert(cmdNoDelay == "\"C:\\Apps\\OledCare.exe\" --autostart --minimized",
+            $"Negative delay must be omitted, got: {cmdNoDelay}");
+
+        var parsed1 = StartupCommandLogic.ParseLaunchArguments(["--autostart", "--minimized", "--delay", "15"]);
+        Assert(parsed1.IsAutoStart && parsed1.StartMinimized && parsed1.DelaySeconds == 15 && !parsed1.SmokeTestMode,
+            "Failed to parse space-delimited --delay");
+
+        var parsed2 = StartupCommandLogic.ParseLaunchArguments(["--AUTOSTART", "--delay=30"]);
+        Assert(parsed2.IsAutoStart && !parsed2.StartMinimized && parsed2.DelaySeconds == 30,
+            "Failed to parse case-insensitive --delay=");
+
+        var parsedInvalid = StartupCommandLogic.ParseLaunchArguments(["--autostart", "--delay", "abc"]);
+        Assert(parsedInvalid.IsAutoStart && parsedInvalid.DelaySeconds == 0,
+            "Invalid delay must fall back to 0");
+
+        var parsedClamp = StartupCommandLogic.ParseLaunchArguments(["--autostart", "--delay=500"]);
+        Assert(parsedClamp.DelaySeconds == 120, "Delay must clamp to 120");
+
+        var parsedSmoke = StartupCommandLogic.ParseLaunchArguments(["--autostart", "--minimized", "--delay", "30", "--smoke-test"]);
+        Assert(parsedSmoke.SmokeTestMode && parsedSmoke.DelaySeconds == 0,
+            "--smoke-test must force delay to 0");
+
+        Assert(StartupCommandLogic.ExtractExecutablePath("\"C:\\My Folder\\OledCare.exe\" --autostart") == @"C:\My Folder\OledCare.exe",
+            "Quoted path extraction failed");
+        Assert(StartupCommandLogic.ExtractExecutablePath(@"C:\Program Files\OledCare\OledCare.exe --minimized") == @"C:\Program Files\OledCare\OledCare.exe",
+            "Unquoted path with spaces extraction failed");
+        Assert(StartupCommandLogic.ExtractExecutablePath("   ") is null,
+            "Blank command must extract null");
+
+        Assert(StartupCommandLogic.AreSameExecutablePath(@"c:\apps\OledCare.exe", @"C:\Apps\.\OledCare.exe"),
+            "Equivalent paths must compare equal");
+        Assert(!StartupCommandLogic.AreSameExecutablePath(@"C:\Apps\A\OledCare.exe", @"C:\Apps\B\OledCare.exe"),
+            "Different paths must not compare equal");
+
+        Assert(StartupCommandLogic.InterpretStartupApproved(null) == StartupApprovalState.Approved, "Null StartupApproved -> Approved");
+        Assert(StartupCommandLogic.InterpretStartupApproved([]) == StartupApprovalState.Approved, "Empty StartupApproved -> Approved");
+        Assert(StartupCommandLogic.InterpretStartupApproved([0x02, 0, 0, 0]) == StartupApprovalState.Approved, "0x02 -> Approved");
+        Assert(StartupCommandLogic.InterpretStartupApproved([0x06, 0, 0, 0]) == StartupApprovalState.Approved, "0x06 -> Approved");
+        Assert(StartupCommandLogic.InterpretStartupApproved([0x03, 0, 0, 0]) == StartupApprovalState.DisabledByWindows, "0x03 -> DisabledByWindows");
+        Assert(StartupCommandLogic.InterpretStartupApproved([0x07, 0, 0, 0]) == StartupApprovalState.DisabledByWindows, "0x07 -> DisabledByWindows");
+    }
+
+    private static void TestStartupServiceLifecycleAndReconcile()
+    {
+        string currentExe = @"C:\Apps\OledCare\OledCare.exe";
+        var existingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentExe };
+        var store = new InMemoryStartupRegistryStore();
+        var service = new StartupService(store, () => currentExe, p => existingFiles.Contains(p));
+
+        var settings = AppSettings.CreateDefault();
+        Assert(service.GetStatus(settings).State == StartupRegistrationState.Disabled, "Initial state must be Disabled");
+        Assert(!service.IsEnabled(), "Initial IsEnabled must be false");
+
+        // Enable with delay & minimized
+        settings.StartMinimizedWithWindows = true;
+        settings.StartupDelaySeconds = 15;
+        StartupActionResult enabled = service.ApplyConfiguration(true, true, 15);
+        Assert(enabled.Success && enabled.Status.State == StartupRegistrationState.Active, "Enable must result in Active");
+        Assert(store.RunValue == "\"C:\\Apps\\OledCare\\OledCare.exe\" --autostart --minimized --delay 15", "Run value mismatch");
+
+        // Update options to Dashboard, 0s delay
+        StartupActionResult updated = service.ApplyConfiguration(true, false, 0, clearWindowsDisabledBlock: false);
+        Assert(updated.Success && updated.Status.State == StartupRegistrationState.Active, "Updated state must be Active");
+        Assert(store.RunValue == "\"C:\\Apps\\OledCare\\OledCare.exe\" --autostart", "Updated Run value mismatch");
+
+        // External Windows Task Manager disable
+        settings.StartWithWindows = true;
+        settings.StartMinimizedWithWindows = false;
+        settings.StartupDelaySeconds = 0;
+        store.ApprovedValue = [0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        StartupStatus blocked = service.GetStatus(settings);
+        Assert(blocked.State == StartupRegistrationState.DisabledByWindows && !blocked.IsEffectivelyEnabled,
+            "Task Manager block must report DisabledByWindows and not effectively enabled");
+
+        // ReconcileOnLaunch must NOT silently clear DisabledByWindows
+        StartupReconcileResult blockedReconcile = service.ReconcileOnLaunch(settings);
+        Assert(blockedReconcile.Status.State == StartupRegistrationState.DisabledByWindows, "Reconcile must preserve Windows block");
+        Assert(StartupCommandLogic.InterpretStartupApproved(store.ApprovedValue) == StartupApprovalState.DisabledByWindows,
+            "Reconcile must not alter StartupApproved");
+        Assert(!string.IsNullOrWhiteSpace(blockedReconcile.LogMessage), "Reconcile must log Windows block warning");
+
+        // Explicit re-enable clears Windows block
+        StartupActionResult reenabled = service.ApplyConfiguration(true, false, 0, clearWindowsDisabledBlock: true);
+        Assert(reenabled.Success && reenabled.Status.State == StartupRegistrationState.Active,
+            "Explicit enable must clear DisabledByWindows block");
+        Assert(StartupCommandLogic.InterpretStartupApproved(store.ApprovedValue) == StartupApprovalState.Approved,
+            "StartupApproved must be reset to enabled");
+
+        // Legacy v1.1.1 entry upgrades cleanly via OptionsOutOfSync reconciliation
+        store.RunValue = $"\"{currentExe}\" --minimized";
+        settings.StartMinimizedWithWindows = true;
+        settings.StartupDelaySeconds = 10;
+        Assert(service.GetStatus(settings).State == StartupRegistrationState.OptionsOutOfSync, "Legacy entry must be OptionsOutOfSync");
+        StartupReconcileResult upgraded = service.ReconcileOnLaunch(settings);
+        Assert(upgraded.Status.State == StartupRegistrationState.Active, "Legacy entry must reconcile to Active");
+        Assert(store.RunValue == "\"C:\\Apps\\OledCare\\OledCare.exe\" --autostart --minimized --delay 10",
+            "Reconciled Run command must include --autostart and options");
+
+        // Moved executable (old path missing) auto-repairs on launch
+        string oldMissingExe = @"C:\OldFolder\OledCare.exe";
+        store.RunValue = $"\"{oldMissingExe}\" --autostart --minimized";
+        Assert(service.GetStatus(settings).State == StartupRegistrationState.PathMismatch, "Missing old path must be PathMismatch");
+        StartupReconcileResult autoRepair = service.ReconcileOnLaunch(settings);
+        Assert(autoRepair.Status.State == StartupRegistrationState.Active, "Moved exe must auto-repair to Active");
+        Assert(store.RunValue == "\"C:\\Apps\\OledCare\\OledCare.exe\" --autostart --minimized --delay 10",
+            "Auto-repaired Run value must point to current exe");
+
+        // Existing alternate copy must NOT be overwritten on launch; explicit RepairPath fixes it
+        string otherCopy = @"C:\Installed\OledCare.exe";
+        existingFiles.Add(otherCopy);
+        store.RunValue = $"\"{otherCopy}\" --autostart --minimized";
+        StartupReconcileResult preserved = service.ReconcileOnLaunch(settings);
+        Assert(preserved.Status.State == StartupRegistrationState.PathMismatch, "Existing alternate copy must stay PathMismatch");
+        Assert(store.RunValue!.Contains(otherCopy, StringComparison.OrdinalIgnoreCase), "Must not overwrite existing alternate copy");
+        StartupActionResult manualRepair = service.RepairPath(settings.StartMinimizedWithWindows, settings.StartupDelaySeconds);
+        Assert(manualRepair.Success && manualRepair.Status.State == StartupRegistrationState.Active, "Manual RepairPath must succeed");
+
+        // Registry write failure returns Success=false without throwing
+        store.ThrowOnWrite = true;
+        StartupActionResult failed = service.ApplyConfiguration(false, true, 0);
+        Assert(!failed.Success && !string.IsNullOrWhiteSpace(failed.Message), "Write failure must return failed result");
+        store.ThrowOnWrite = false;
+
+        // Disable removes both Run and StartupApproved entries
+        StartupActionResult disabled = service.ApplyConfiguration(false, true, 0);
+        Assert(disabled.Success && disabled.Status.State == StartupRegistrationState.Disabled, "Disable must return Disabled");
+        Assert(store.RunValue is null && store.ApprovedValue is null, "Disable must clean both Run and StartupApproved values");
+
+        // Reconcile clears stale StartWithWindows=true if entry was removed externally
+        settings.StartWithWindows = true;
+        StartupReconcileResult syncedDisabled = service.ReconcileOnLaunch(settings);
+        Assert(syncedDisabled.SettingsChanged && !settings.StartWithWindows, "Stale StartWithWindows must sync to false");
+    }
+
+    private static void TestStartupSettingsBackwardCompatibility()
+    {
+        const string legacyJson = """{"ProtectionEnabled":true,"StartWithWindows":true,"MinimizeToTrayOnClose":true}""";
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(legacyJson);
+        Assert(loaded is not null, "Legacy JSON must deserialize");
+        Assert(loaded!.StartWithWindows, "StartWithWindows must be preserved");
+        Assert(loaded.StartMinimizedWithWindows, "StartMinimizedWithWindows must default to true");
+        Assert(loaded.StartupDelaySeconds == 0, "StartupDelaySeconds must default to 0");
+        Assert(loaded.ShowStartupNotification, "ShowStartupNotification must default to true");
+        Assert(!loaded.StartupPromptDismissed, "StartupPromptDismissed must default to false");
+
+        loaded.StartMinimizedWithWindows = false;
+        loaded.StartupDelaySeconds = 30;
+        loaded.ShowStartupNotification = false;
+        loaded.StartupPromptDismissed = true;
+        string roundTrippedJson = System.Text.Json.JsonSerializer.Serialize(loaded);
+        var roundTripped = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(roundTrippedJson);
+        Assert(roundTripped is not null &&
+               !roundTripped.StartMinimizedWithWindows &&
+               roundTripped.StartupDelaySeconds == 30 &&
+               !roundTripped.ShowStartupNotification &&
+               roundTripped.StartupPromptDismissed,
+            "Startup settings must round-trip cleanly through JSON");
+    }
+
+    private static void SmokeTestStartupStatus()
+    {
+        var status = new StartupService().GetStatus();
+        Console.WriteLine($"       Startup state={status.State} approval={status.ApprovalState} summary=\"{status.Summary}\"");
     }
 }

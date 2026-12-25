@@ -94,6 +94,29 @@
                         </StackPanel>
                     </Grid>
 
+                    <!-- First-Run Startup Onboarding Banner -->
+                    <Border x:Name="StartupOnboardingBanner"
+                            Style="{StaticResource CardBorderStyle}"
+                            Background="{DynamicResource OledAccentSurfaceBgBrush}"
+                            BorderBrush="{DynamicResource OledAccentSurfaceBorderBrush}"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Start OledCare automatically with Windows?" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                <TextBlock Text="Launch quietly to the system tray on sign-in so your OLED displays stay protected automatically — no admin permissions required." Style="{StaticResource MutedTextStyle}" />
+                            </StackPanel>
+                            <WrapPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0">
+                                <Button Content="Enable" Style="{StaticResource AccentButtonStyle}" Margin="0,0,8,0" Click="OnOnboardingEnableStartupClick" />
+                                <Button Content="Customize" Style="{StaticResource OledButtonStyle}" Margin="0,0,8,0" Click="OnOnboardingCustomizeStartupClick" />
+                                <Button Content="Not Now" Style="{StaticResource OledButtonStyle}" Click="OnOnboardingDismissStartupClick" />
+                            </WrapPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- Status Hero Card -->
                     <Border Style="{StaticResource CardBorderStyle}">
                         <Grid>
@@ -625,9 +648,138 @@
 
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>
-                            <TextBlock Text="Startup &amp; Tray" Style="{StaticResource SectionHeaderStyle}" />
-                            <CheckBox x:Name="StartWithWindowsToggle" Style="{StaticResource ToggleSwitchCheckBoxStyle}" Content="Start minimized to tray with Windows" Margin="0,4,0,12" Checked="OnStartWithWindowsChanged" Unchecked="OnStartWithWindowsChanged" />
-                            <CheckBox x:Name="MinimizeToTrayToggle" Style="{StaticResource ToggleSwitchCheckBoxStyle}" Content="Minimize to tray when clicking the window close (X) button" Checked="OnAppSettingChanged" Unchecked="OnAppSettingChanged" />
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Startup &amp; Tray" Style="{StaticResource SectionHeaderStyle}" Margin="0" VerticalAlignment="Center" />
+                                <Border x:Name="StartupStatusBadge"
+                                        Grid.Column="1"
+                                        CornerRadius="10"
+                                        Padding="9,3"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource OledPillNeutralBgBrush}">
+                                    <TextBlock x:Name="StartupStatusBadgeText"
+                                               Text="Disabled"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource OledPillNeutralFgBrush}" />
+                                </Border>
+                            </Grid>
+
+                            <CheckBox x:Name="StartWithWindowsToggle"
+                                      Style="{StaticResource ToggleSwitchCheckBoxStyle}"
+                                      Content="Start OledCare automatically with Windows"
+                                      Margin="0,0,0,12"
+                                      Checked="OnStartWithWindowsChanged"
+                                      Unchecked="OnStartWithWindowsChanged" />
+
+                            <Border x:Name="StartupDiagnosticBanner"
+                                    Background="{DynamicResource OledWarningBgBrush}"
+                                    BorderBrush="{DynamicResource OledWarningBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="7"
+                                    Padding="12,9"
+                                    Margin="0,0,0,12"
+                                    Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="StartupDiagnosticText"
+                                               Foreground="{DynamicResource OledWarningSubtextBrush}"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                    <Button x:Name="StartupDiagnosticActionButton"
+                                            Grid.Column="1"
+                                            Content="Repair Path"
+                                            Style="{StaticResource WarningButtonStyle}"
+                                            Margin="12,0,0,0"
+                                            VerticalAlignment="Center"
+                                            Click="OnStartupDiagnosticActionClick" />
+                                </Grid>
+                            </Border>
+
+                            <Border Background="{DynamicResource OledInputBgBrush}"
+                                    BorderBrush="{DynamicResource OledBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="12,10"
+                                    Margin="0,0,0,10">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="280" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Launch Mode" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
+                                        <ComboBox x:Name="StartupLaunchModeCombo"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource OledComboBoxStyle}"
+                                                  SelectionChanged="OnStartupOptionsChanged">
+                                            <ComboBoxItem Tag="Minimized" Content="Start minimized to system tray" IsSelected="True" />
+                                            <ComboBoxItem Tag="Dashboard" Content="Open Dashboard window" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="280" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Startup Delay" VerticalAlignment="Center" Foreground="{DynamicResource OledTextSecondaryBrush}" />
+                                        <ComboBox x:Name="StartupDelayCombo"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource OledComboBoxStyle}"
+                                                  SelectionChanged="OnStartupOptionsChanged">
+                                            <ComboBoxItem Tag="0" Content="No delay (0 seconds)" IsSelected="True" />
+                                            <ComboBoxItem Tag="5" Content="5 seconds" />
+                                            <ComboBoxItem Tag="10" Content="10 seconds (recommended for docks)" />
+                                            <ComboBoxItem Tag="15" Content="15 seconds" />
+                                            <ComboBoxItem Tag="30" Content="30 seconds" />
+                                            <ComboBoxItem Tag="60" Content="60 seconds" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <TextBlock Text="Applies only on Windows sign-in so monitors and GPU brightness drivers finish initializing. Manual launches start immediately."
+                                               Style="{StaticResource MutedTextStyle}"
+                                               FontSize="11.5"
+                                               Margin="0,0,0,10" />
+
+                                    <CheckBox x:Name="ShowStartupNotificationToggle"
+                                              Style="{StaticResource ToggleSwitchCheckBoxStyle}"
+                                              Content="Show tray notification when starting minimized"
+                                              Checked="OnStartupOptionsChanged"
+                                              Unchecked="OnStartupOptionsChanged" />
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock x:Name="StartupDetailText"
+                                       Style="{StaticResource MutedTextStyle}"
+                                       FontFamily="Consolas"
+                                       FontSize="11"
+                                       TextTrimming="CharacterEllipsis"
+                                       TextWrapping="NoWrap"
+                                       Margin="0,0,0,10" />
+
+                            <WrapPanel Margin="0,0,0,14">
+                                <Button Content="Open Windows Startup Apps"
+                                        Style="{StaticResource OledButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Click="OnOpenWindowsStartupAppsClick" />
+                                <Button Content="Refresh Status"
+                                        Style="{StaticResource OledButtonStyle}"
+                                        Click="OnRefreshStartupStatusClick" />
+                            </WrapPanel>
+
+                            <CheckBox x:Name="MinimizeToTrayToggle"
+                                      Style="{StaticResource ToggleSwitchCheckBoxStyle}"
+                                      Content="Minimize to tray when clicking the window close (X) button"
+                                      Checked="OnAppSettingChanged"
+                                      Unchecked="OnAppSettingChanged" />
                         </StackPanel>
                     </Border>
 
